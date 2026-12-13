@@ -295,6 +295,15 @@ async def calendar_feed_ics(token: str):
     )
 
 
+@router.post("/bookings/{booking_id}/stop-repeating", tags=["bookings"])
+async def stop_repeating(booking_id: str, user: dict = Depends(get_current_user)):
+    """Keep this booking but stop Jarvis preparing the next one in its series."""
+    booking = await bookings.stop_repeating(user["sub"], booking_id)
+    if booking is None:
+        raise HTTPException(status_code=404, detail="Booking not found")
+    return booking.to_dict()
+
+
 @router.get("/regulars", tags=["bookings"])
 async def list_regulars(user: dict = Depends(get_current_user)):
     """The place the user last booked for each service. Jarvis calls these first."""

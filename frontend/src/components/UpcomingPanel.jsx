@@ -1,6 +1,6 @@
 import { CalendarDays, MapPin, Repeat, UtensilsCrossed, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { cancelBooking, errorMessage, fetchBookings, rescheduleBooking } from '../api'
+import { cancelBooking, errorMessage, fetchBookings, rescheduleBooking, stopRepeating } from '../api'
 import CalendarFeed from './CalendarFeed'
 import { Spinner } from './StatusBadge'
 
@@ -20,6 +20,19 @@ function Booking({ booking, onStarted }) {
   const [time, setTime] = useState(booking.time)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [repeats, setRepeats] = useState(booking.repeat_every_weeks)
+
+  const endSeries = async () => {
+    setBusy(true)
+    setError('')
+    try {
+      setRepeats((await stopRepeating(booking.booking_id)).repeat_every_weeks)
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
   const Icon = booking.kind === 'reservation' ? UtensilsCrossed : CalendarDays
   const title = booking.kind === 'reservation' ? `Table for ${booking.party_size || 2}` : booking.service
 
@@ -47,9 +60,13 @@ function Booking({ booking, onStarted }) {
           {booking.address && (
             <p className="mt-1 flex items-center gap-1 truncate text-xs text-ink-400"><MapPin size={12} /> {booking.address}</p>
           )}
-          {booking.repeat_every_weeks && (
-            <p className="mt-1 flex items-center gap-1 text-xs text-ink-400">
-              <Repeat size={12} /> Every {booking.repeat_every_weeks} weeks, Jarvis asks you before booking the next one
+          {repeats && (
+            <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-400">
+              <span className="flex items-center gap-1">
+                <Repeat size={12} /> Every {repeats} weeks, Jarvis asks you before booking the next one
+              </span>
+              <button type="button" className="text-ink-300 underline underline-offset-2 hover:text-ink-100"
+                disabled={busy} onClick={endSeries}>Stop repeating</button>
             </p>
           )}
         </div>
