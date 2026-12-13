@@ -174,6 +174,36 @@ async def test_outside_window_offer_is_pushed_back_once_even_if_the_model_accept
                                       ", this clashes with something on your calendar")
 
 
+async def test_booked_slot_is_rechecked_when_the_time_was_changed_on_approval(signed, extractor, outcomes, monkeypatch):
+    checked = []
+
+    async def busy(params):
+        checked.append(params["time_range"])
+        return {"available": False}
+    monkeypatch.setattr(call_flow, "check_calendar", busy)
+    call = await voice_calls.create_call(purpose="book", business_name="Throne", service="haircut", date="2026-12-15",
+                                         time="5pm", time_changed=True, client_name="Ada", status="in-progress")
+    extractor.append(turn("5pm is perfect.", booked_time="5pm"))
+    await say(signed, call["call_id"], "We have 5pm")
+    extractor.append(turn("Thanks so much, bye!", "booked"))
+    await say(signed, call["call_id"], "You're booked")
+    assert checked == ["5pm"]
+    assert outcomes[0]["message"] == "Booked with Throne at 5pm, this clashes with something on your calendar"
+
+
+async def test_no_recheck_when_nothing_changed(signed, extractor, outcomes, monkeypatch):
+    async def never(params):
+        raise AssertionError("the calendar was already checked for this window")
+    monkeypatch.setattr(call_flow, "check_calendar", never)
+    call = await voice_calls.create_call(purpose="book", business_name="Throne", service="haircut", date="2026-12-15",
+                                         time="afternoon", client_name="Ada", status="in-progress")
+    extractor.append(turn("3pm is great.", booked_time="3pm"))
+    await say(signed, call["call_id"], "We have 3pm")
+    extractor.append(turn("Thanks so much, bye!", "booked"))
+    await say(signed, call["call_id"], "You're booked")
+    assert outcomes[0]["message"] == "Booked with Throne at 3pm"
+
+
 async def test_model_asking_for_the_window_itself_is_not_repeated(signed, extractor):
     call = await voice_calls.create_call(purpose="book", business_name="Throne", service="haircut",
                                          date="2026-12-15", time="afternoon", status="in-progress")

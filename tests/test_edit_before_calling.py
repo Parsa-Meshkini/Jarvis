@@ -41,7 +41,7 @@ async def test_change_day_and_time_before_approving(client, twilio_calls, monkey
     res = await client.post(f"/tasks/{task_id}/approve", json={"date": "2026-12-18", "time": "5pm"}, headers=headers)
     assert res.status_code == 202
     call = await _placed_call(twilio_calls)
-    assert call["date"] == "2026-12-18" and call["time"] == "5pm"
+    assert call["date"] == "2026-12-18" and call["time"] == "5pm" and call["time_changed"] is True
 
 
 async def test_approving_without_changes_keeps_the_plan(client, twilio_calls, monkeypatch):  # noqa: F811
@@ -50,7 +50,7 @@ async def test_approving_without_changes_keeps_the_plan(client, twilio_calls, mo
     task_id, _ = await _waiting(client, headers)
     await client.post(f"/tasks/{task_id}/approve", headers=headers)
     call = await _placed_call(twilio_calls)
-    assert call["date"] == "2026-12-15" and call["time"] == "afternoon"
+    assert call["date"] == "2026-12-15" and call["time"] == "afternoon" and call["time_changed"] is False
 
 
 async def test_a_date_jarvis_cant_read_is_rejected(client, twilio_calls, monkeypatch):  # noqa: F811
