@@ -42,13 +42,21 @@ async def _hit(key: str, window: int) -> tuple[int, int]:
     return count, max(int(reset_at - now), 1)
 
 
-async def enforce(scope: str, identity: str, limit: int, window: int, message: str) -> None:
-    """Raise 429 once `identity` has used more than `limit` requests of `scope` in `window` seconds."""
+async def allow(scope: str, identity: str, limit: int, window: int) -> tuple[bool, int]:
+    """Count one use. Returns (still within `limit`, seconds until the window resets)."""
     if limit <= 0:
-        return
+        return True, 0
     count, retry_after = await _hit(f"ratelimit:{scope}:{identity}", window)
     if count > limit:
         logger.info("Rate limit hit: %s for %s", scope, identity)
+        return False, retry_after
+    return True, retry_after
+
+
+async def enforce(scope: str, identity: str, limit: int, window: int, message: str) -> None:
+    """Raise 429 once `identity` has used more than `limit` requests of `scope` in `window` seconds."""
+    ok, retry_after = await allow(scope, identity, limit, window)
+    if not ok:
         raise HTTPException(status_code=429, detail=message, headers={"Retry-After": str(retry_after)})
 
 

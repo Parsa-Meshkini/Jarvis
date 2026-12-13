@@ -9,13 +9,14 @@ import logging
 import uuid
 
 from app.agents.memory import build_user_context
+from app.core import ratelimit
 from app.core.config import settings
 from app.core.public_url import get_public_url
 from app.database import AsyncSessionLocal
 from app.models import User
 from app.services import bookings, voice_calls, voices
 from app.services.hold_flow import HOLD_PURPOSES, e164
-from app.tools.timeparse import friendly_time, parse_date
+from app.tools.timeparse import friendly_time, now, parse_date
 
 logger = logging.getLogger(__name__)
 
@@ -294,6 +295,14 @@ async def place_call(**fields) -> dict:
     if not public_url:
         return {"status": "error", "business": business,
                 "message": "No public URL for Twilio webhooks, set PUBLIC_URL or run ngrok"}
+    # The day is part of the key, so the count starts over at local midnight.
+    within, _ = await ratelimit.allow(
+        "calls", f"{fields.get('user_id') or 'anonymous'}:{now().date().isoformat()}",
+        settings.MAX_CALLS_PER_DAY, 2 * 24 * 3600,
+    )
+    if not within:
+        return {"status": "skipped", "business": business,
+                "message": f"Daily limit of {settings.MAX_CALLS_PER_DAY} calls reached, Jarvis will call again tomorrow"}
 
     call = await voice_calls.create_call(**fields, to_number=to_number,
                                          client_name=await _client_name(fields.get("user_id")),
