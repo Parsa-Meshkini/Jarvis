@@ -54,6 +54,19 @@ class Settings(BaseSettings):
     REQUIRE_CALL_APPROVAL: bool = True
     # How many businesses to try for one booking (the first + alternatives).
     MAX_CALL_ATTEMPTS: int = 3
+    # "Hold for me": give up after this long in a phone menu / on hold.
+    MAX_HOLD_MINUTES: int = 30
+    # Menu choices before Jarvis decides it is stuck in a phone menu loop.
+    MAX_MENU_STEPS: int = 15
+    # Twilio hard stop for a hold call, on top of MAX_HOLD_MINUTES: time for the
+    # user to actually talk to the person once connected.
+    MAX_CONNECTED_MINUTES: int = 60
+    # Call screening: unknown callers to the Twilio number get Jarvis, who takes a
+    # message for the number's owner. The owner is the account with this email,
+    # or the first account created when it's blank.
+    CALL_SCREENING: bool = True
+    SCREENING_OWNER_EMAIL: str = ""
+    MAX_SCREEN_TURNS: int = 4
     # Morning briefing call (opt-in per user): the default time in TIMEZONE, and how
     # late a briefing may still go out if the worker was down at that time.
     BRIEFING_DEFAULT_TIME: str = "08:00"

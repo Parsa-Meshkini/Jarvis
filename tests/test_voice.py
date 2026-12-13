@@ -6,7 +6,9 @@ from twilio.request_validator import RequestValidator
 
 import app.agents.planner as planner
 import app.api.voice as voice
+import app.services.bill_flow as bill_flow
 import app.services.call_flow as call_flow
+import app.services.hold_flow as hold_flow
 from app.core.config import settings
 from app.services import bookings, voice_calls
 from tests.conftest import make_user
@@ -38,6 +40,8 @@ def extractor(monkeypatch):
     async def fake(system, user, **_):
         return queue.pop(0)
     monkeypatch.setattr(call_flow, "complete_json", fake)
+    monkeypatch.setattr(hold_flow, "complete_json", fake)
+    monkeypatch.setattr(bill_flow, "complete_json", fake)
     return queue
 
 
@@ -59,7 +63,7 @@ def twilio_calls(monkeypatch):
     monkeypatch.setattr(settings, "TWILIO_PHONE_NUMBER", "+15550001111")
     monkeypatch.setattr(settings, "TEST_BUSINESS_PHONE", "+15559998888")
     monkeypatch.setattr(twilio.rest, "Client", FakeTwilio)
-    FakeTwilio.placed = []
+    FakeTwilio.placed, FakeTwilio.updated = [], []
     return FakeTwilio
 
 
@@ -548,6 +552,116 @@ async def test_quotes_call_each_place_then_compare(client, signed, extractor, tw
     assert booking["steps"][1]["output"]["message"] == "Call Quick Fix to book an oil change on Tue Dec 15, 10am"
     assert (await client.post(f"/tasks/{task_id}/quotes/1/book", json={"date": "x", "time": "y"},
                               headers=headers)).status_code == 404
+
+
+# ── Stock checks ──────────────────────────────────────────────────────────────
+
+STOCK_PLAN = {"goal": "Find a PS5 in stock nearby", "steps": [
+    {"tool": "search_places", "params": {"query": "electronics store"}},
+    {"tool": "check_stock", "params": {"item": "a PS5", "count": 3}},
+]}
+
+
+async def test_stock_check_calls_each_store_then_lists_who_has_it(client, signed, extractor, twilio_calls,
+                                                                  monkeypatch):
+    import app.agents.executor as executor
+
+    async def plan(system, user, **_):
+        return STOCK_PLAN
+    monkeypatch.setattr(planner, "complete_json", plan)
+
+    async def three_stores(params):
+        results = [{"name": n, "phone_number": f"+1416555020{i}", "address": f"{i} Yonge St"}
+                   for i, n in enumerate(["Best Buy", "Walmart", "EB Games"])]
+        return {"status": "success", "results": results, "top_pick": results[0]}
+    monkeypatch.setitem(executor.TOOLS, "search_places", three_stores)
+
+    _, headers = await make_user(client)
+    task_id = (await client.post("/command", json={"user_input": "who has a PS5 in stock?"},
+                                 headers=headers)).json()["task_id"]
+    task = (await client.get(f"/tasks/{task_id}", headers=headers)).json()
+    assert task["status"] == "awaiting_approval" and twilio_calls.placed == []
+    assert task["steps"][1]["output"]["message"] == (
+        "Call Best Buy, Walmart and EB Games one after another to check if they have a PS5 in stock")
+
+    await client.post(f"/tasks/{task_id}/approve", headers=headers)
+
+    # Best Buy: sold out, Jarvis hangs up straight away.
+    cid = twilio_calls.placed[0]["url"].split("cid=")[1]
+    opening = await signed(f"/voice/outbound?cid={cid}", {"CallSid": "CA0"})
+    assert "quick question, do you have a PS5 in stock?" in opening.text
+    extractor.append(turn("Ah, okay, no worries.", answer="Sold out until next week", in_stock=False))
+    assert "<Hangup" in (await say(signed, cid, "Nope, sold out until next week.")).text
+
+    # Walmart doesn't pick up; the check carries on.
+    cid = twilio_calls.placed[1]["url"].split("cid=")[1]
+    await signed(f"/voice/status-callback?cid={cid}", {"CallStatus": "no-answer"})
+    progress = (await client.get(f"/tasks/{task_id}", headers=headers)).json()["steps"][1]["output"]
+    assert [s["business"] for s in progress["stores"]] == ["Best Buy", "Walmart"]
+    assert progress["message"] == "Checked 2 of 3, now calling EB Games"
+
+    # EB Games has it: Jarvis gets the price, then whether they'd hold one, then wraps up.
+    cid = twilio_calls.placed[2]["url"].split("cid=")[1]
+    await signed(f"/voice/outbound?cid={cid}", {"CallSid": "CA2"})
+    extractor.append(turn("Great, and could you hold one for pickup?", in_stock="yes", price="$649"))
+    assert "<Hangup" not in (await say(signed, cid, "Yep, we've got two, they're 649.")).text
+    extractor.append(turn("Want me to put one aside under your client's name?", can_hold=True,
+                          answer="Two left at $649, can hold one until 9pm"))
+    res = await say(signed, cid, "Sure, we can hold one until 9pm.")
+    assert "<Hangup" in res.text and "put one aside" not in res.text
+
+    assert len(twilio_calls.placed) == 3
+    task = (await client.get(f"/tasks/{task_id}", headers=headers)).json()
+    out = task["steps"][1]["output"]
+    assert task["status"] == "completed" and out["status"] == "checked" and out["item"] == "a PS5"
+    assert [(s["business"], s["status"], s["in_stock"], s.get("price"), s.get("can_hold")) for s in out["stores"]] == [
+        ("EB Games", "checked", True, "$649", True),
+        ("Walmart", "no_answer", None, None, None),
+        ("Best Buy", "checked", False, None, None),
+    ]
+    assert out["message"] == "In stock at 1 of 3 stores: EB Games ($649)"
+
+
+async def test_stock_check_counts_even_if_the_call_drops(signed, monkeypatch):
+    recorded = []
+
+    async def fake_next(call, final_status, reason):
+        recorded.append((final_status, call.get("in_stock")))
+    monkeypatch.setattr(call_flow, "_next_quote", fake_next)
+    call = await voice_calls.create_call(purpose="stock", item="a PS5", business_name="X", status="in-progress",
+                                         in_stock=False, question="do you have a PS5 in stock?")
+    await signed(f"/voice/status-callback?cid={call['call_id']}", {"CallStatus": "completed"})
+    assert recorded == [("answered", False)]
+
+
+async def test_stock_check_store_that_cant_help_moves_on(signed, extractor, monkeypatch):
+    recorded = []
+
+    async def fake_next(call, final_status, reason):
+        recorded.append((final_status, reason))
+    monkeypatch.setattr(call_flow, "_next_quote", fake_next)
+    call = await voice_calls.create_call(purpose="stock", item="a PS5", business_name="Pet Valu", status="in-progress",
+                                         question="do you have a PS5 in stock?")
+    extractor.append(turn("Oh, sorry to bother you, bye!", "wrong_business"))
+    assert "<Hangup" in (await say(signed, call["call_id"], "This is a pet store.")).text
+    assert recorded == [("unavailable", "Pet Valu couldn't help")]
+
+
+@pytest.mark.parametrize("value, expected", [
+    (True, True), ("yes", True), ("In stock", True), (False, False), ("no", False), ("sold out", False),
+    (None, None), ("maybe", None), ("", None),
+])
+def test_yes_no(value, expected):
+    assert call_flow.yes_no(value) is expected
+
+
+def test_stock_summary_and_order():
+    stores = [{"business": "A", "in_stock": False}, {"business": "B", "in_stock": None},
+              {"business": "C", "in_stock": True, "price": "$10"}, {"business": "D", "in_stock": True}]
+    assert [s["business"] for s in call_flow.sort_stores(stores)] == ["C", "D", "B", "A"]
+    assert call_flow.stock_summary(stores, "a PS5") == "In stock at 2 of 4 stores: C ($10), D"
+    assert call_flow.stock_summary(stores[:2], "a PS5") == "Nobody had a PS5 in stock"
+    assert call_flow.stock_summary(stores[1:2], "a PS5") == "Couldn't find out who has a PS5 in stock"
 
 
 def test_price_value():

@@ -13,7 +13,7 @@ from app.core.config import settings
 from app.database import get_db
 from app.models import Task, TaskStatus
 from app.services.auth_service import get_current_user
-from app.services import bookings, briefing, voices
+from app.services import bookings, briefing, screening, voices
 from app.services.task_runner import approve_task, decline_task, run_task
 
 logger = logging.getLogger(__name__)
@@ -195,6 +195,19 @@ async def reschedule_booking(booking_id: str, body: RescheduleRequest, request: 
                                {"date": body.date, "time": body.time})
 
 
+@router.get("/regulars", tags=["bookings"])
+async def list_regulars(user: dict = Depends(get_current_user)):
+    """The place the user last booked for each service. Jarvis calls these first."""
+    return await bookings.list_regulars(user["sub"])
+
+
+@router.delete("/regulars/{service}", tags=["bookings"])
+async def forget_regular(service: str, user: dict = Depends(get_current_user)):
+    if not await bookings.forget_regular(user["sub"], service):
+        raise HTTPException(status_code=404, detail="No regular for that service")
+    return {"status": "forgotten", "service": service}
+
+
 # ── Memory ────────────────────────────────────────────────────────────────────
 
 _KEY_RE = re.compile(r"^[a-z0-9_]{1,50}$")
@@ -255,6 +268,40 @@ async def choose_voice(body: VoiceRequest, user: dict = Depends(get_current_user
     if not await voices.set_voice(user["sub"], body.voice_id):
         raise HTTPException(status_code=422, detail="That voice isn't available")
     return {"selected": body.voice_id}
+
+
+# ── Call screening ────────────────────────────────────────────────────────────
+
+class ScreenRuleRequest(BaseModel):
+    phone: str = Field(min_length=7, max_length=30)
+    action: str = Field(pattern="^(allow|block)$")
+    label: str | None = Field(default=None, max_length=100)
+
+
+@router.get("/screening", tags=["voice"])
+async def screening_settings(user: dict = Depends(get_current_user)):
+    """Whether this account's calls are screened, and its allow/block list."""
+    return {
+        "enabled": settings.CALL_SCREENING,
+        "owner": await screening.owner_id() == user["sub"],
+        "number": settings.TWILIO_PHONE_NUMBER or None,
+        "rules": [r.to_dict() for r in await screening.list_rules(user["sub"])],
+    }
+
+
+@router.post("/screening/rules", tags=["voice"])
+async def add_screen_rule(body: ScreenRuleRequest, user: dict = Depends(get_current_user)):
+    try:
+        rule = await screening.set_rule(user["sub"], body.phone, body.action, body.label)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return rule.to_dict()
+
+
+@router.delete("/screening/rules/{rule_id}", status_code=204, tags=["voice"])
+async def delete_screen_rule(rule_id: str, user: dict = Depends(get_current_user)):
+    if not await screening.delete_rule(user["sub"], rule_id):
+        raise HTTPException(status_code=404, detail="Rule not found")
 
 
 # ── Morning briefing ──────────────────────────────────────────────────────────

@@ -26,9 +26,18 @@ Jarvis:  ✓ Search places     High Altitude Barbershop · ★ 5.0
 - **Book** appointments, haircuts, dentists, anything with a phone number.
 - **Reserve** tables, "table for 4 Friday at 7pm, somewhere Italian".
 - **Get quotes**, calls up to 3 different places with the same question and shows a comparison table with the cheapest marked; book any of them in one tap.
+- **Check stock**, "who has a PS5 in stock near me?": calls nearby stores one after another, asks if they have it, the price and whether they could hold one, and lists the stores that have it first. It never buys or reserves anything.
 - **Ask a question**, "call the pharmacy and ask if they're open Sunday".
 - **Reschedule or cancel** anything it booked, by calling the business back.
 - **Repeat bookings**, "every 4 weeks"; Jarvis prepares the next one and asks you first.
+- **Learns your regulars**, remembers where you booked each service and calls it first next time (other places stay as backups); "book my usual haircut" goes straight there at your usual time.
+- **Plan a day of errands**, "Saturday: haircut in the morning, then lunch nearby, then pick up dry cleaning before 5". Jarvis finds each place, fits the stops around your calendar with travel time between them, shows the day as a timeline, then calls to book the stops that need it (each call still asks you first).
+- **Hold for me**, "call Rogers support and wait on hold for me": Jarvis gets through the phone menu, waits on hold
+  (up to `MAX_HOLD_MINUTES`, default 30) and, once a real person answers, asks them to hold, calls you (the `phone`
+  saved in Memory) and connects you. Press 1 to join; if you don't, Jarvis thanks them and lets them go.
+- **Lower my bill**, "call my internet provider and ask for a better deal": same menu and hold handling, then Jarvis
+  asks what they'll offer to keep you, records each offer (price, length, conditions) and reports back. It never
+  accepts anything, and if they need to verify the account it connects you instead of making details up.
 
 **Talk like a person**, the conversation is written by the model from the whole call, so Jarvis reacts, corrects itself when misunderstood, and checks what it heard ("Sorry, did you say 3pm?"). Hard rules stay in code: it only uses facts you gave it, sticks to your time window, never books without a confirmed time, and ends the call when someone says goodbye. If a place can't help, it tries the next one.
 
@@ -36,6 +45,8 @@ Jarvis:  ✓ Search places     High Altitude Barbershop · ★ 5.0
 - An **approval card** before every real call, nothing is dialled without your tap.
 - A **live transcript** of every call, plus a short summary afterwards.
 - **Test mode**: while `TEST_BUSINESS_PHONE` is set, every call rings *your* phone instead of the business.
+
+**Answer your phone**, give out your Twilio number and Jarvis screens it: anyone who isn't you hears that it's an AI assistant, gets asked who's calling and why, and leaves a message. Calls are tagged (appointment, delivery, business, personal, likely spam), spam gets a polite goodbye, and the Calls tab shows the caller, reason and message. Numbers you allow are put straight through to your phone, blocked numbers are rejected.
 
 **Brief you in the morning** (opt-in), Jarvis phones you at the time you pick and reads today's bookings, your calendar and anything waiting for your OK. Reply with a change ("move my 3pm haircut to 5") and it becomes a task, which still asks before any call. Turn it on in Memory.
 
@@ -78,7 +89,7 @@ Only an OpenAI key is required. Anything else that's missing runs in **simulated
 | Feature | Variables | Where to get it |
 |---|---|---|
 | **Planning** (required) | `OPENAI_API_KEY` | platform.openai.com |
-| Real place search | `GOOGLE_MAPS_API_KEY`, enable *Places API (New)* | Google Cloud Console |
+| Real place search and travel times | `GOOGLE_MAPS_API_KEY`, enable *Places API (New)* and *Routes API* (without Routes, travel times are estimated) | Google Cloud Console |
 | Google sign-in + your calendar | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, enable the Calendar API; add `http://localhost:8000/auth/google/callback` as a redirect URI | Google Cloud Console |
 | Phone calls | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`, `NGROK_AUTHTOKEN` | console.twilio.com, dashboard.ngrok.com |
 | Natural voice (optional) | `ELEVENLABS_API_KEY` | elevenlabs.io |
@@ -94,6 +105,12 @@ Every variable is described in [`.env.example`](.env.example). Never commit `.en
 4. For inbound calls (calling Jarvis yourself), point your Twilio number at the tunnel: `python scripts/update_twilio_webhook.py`.
 
 All Twilio webhooks verify Twilio's request signature.
+
+### Call screening
+
+Calls to your Twilio number from your own saved phone (Memory, *Phone*) reach Jarvis as your assistant. Every other caller is screened for the number's **owner**: the account whose email is `SCREENING_OWNER_EMAIL`, or the first account created when that's blank (the usual single-user setup). Screened calls, their transcript and the message show in the owner's Calls tab for 30 days. Set `CALL_SCREENING=false` to turn it off.
+
+Screening costs the inbound minutes of each call (they're usually under a minute; `MAX_SCREEN_TURNS` caps the conversation). Blocked numbers are rejected before answering, which Twilio doesn't bill. Allowed numbers are forwarded to your phone, which adds an outbound leg per minute.
 
 ### Costs
 
@@ -141,7 +158,7 @@ app/
   core/        settings, logging, Redis client, public-URL discovery
   models/      users, tasks, steps, bookings, preferences
   services/    task runner, call conversation (call_flow), call state, bookings, voices, LLM client
-  tools/       search, calendar, calling (book / ask / quote / reschedule / cancel), date & time parsing
+  tools/       search, calendar, calling (book / ask / quote / stock / reschedule / cancel / hold / bills), day planner + travel times, date & time parsing
   workers/     background worker + daily repeat-booking and morning briefing jobs
 frontend/      React + Vite + Tailwind dashboard; public/brand has the logo and its alternatives
 tests/         pytest suite
@@ -160,15 +177,20 @@ scripts/       Twilio helpers
 | POST | `/tasks/{id}/quotes/{i}/book` | Book with a quoted business |
 | GET / POST / DELETE | `/memory`, `/memory/{key}` | Saved preferences |
 | GET | `/bookings` | Upcoming bookings |
+| GET / DELETE | `/regulars`, `/regulars/{service}` | The place last booked for each service, or forget one |
 | POST | `/bookings/{id}/cancel`, `/bookings/{id}/reschedule` | Change a booking (via a call) |
 | GET / PUT | `/voices`, `/voices/selected` | Jarvis's call voice |
 | GET | `/voice/calls`, `/voice/calls/{id}` | Calls, live transcripts and summaries |
+| GET / POST / DELETE | `/screening`, `/screening/rules`, `/screening/rules/{id}` | Call screening allow and block list |
 | GET / PUT | `/briefing`, `/briefing/preview` | Morning briefing call settings, and what it would say now |
 | GET | `/integrations`, `/health` | What's configured; database and Redis status |
 
 ## Known limitations
 
-- Calls are made one at a time; long hold queues and phone menus ("press 1 for…") aren't handled yet.
+- Calls are made one at a time.
+- Hold for me needs the company's support number: give it in the request, or Jarvis searches Google Maps for it,
+  which sometimes finds a store rather than the support line. Menus that need account details are skipped where
+  possible; Jarvis never makes them up.
 - Speech recognition on calls can mishear, Jarvis checks unclear answers, but always review the transcript.
 - The name "JARVIS" belongs to Marvel. Fine for a personal project; a public launch would need its own name.
 

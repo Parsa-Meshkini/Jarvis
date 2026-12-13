@@ -1,4 +1,4 @@
-"""Phone-call tools: book, ask a question, reschedule, cancel.
+"""Phone-call tools: book, ask a question, get quotes, check stock, reschedule, cancel, hold for me, lower my bill.
 
 Each tool prepares the call details, then either places a real Twilio call
 (the conversation runs in app/services/call_flow.py via webhooks) or, without
@@ -14,12 +14,14 @@ from app.core.public_url import get_public_url
 from app.database import AsyncSessionLocal
 from app.models import User
 from app.services import bookings, voice_calls, voices
+from app.services.hold_flow import HOLD_PURPOSES, e164
 from app.tools.timeparse import friendly_time, parse_date
 
 logger = logging.getLogger(__name__)
 
 RESERVATION_WORDS = {"table", "reservation", "dinner", "lunch", "brunch", "breakfast"}
-CALL_TOOLS = ("call_business", "ask_business", "get_quotes", "reschedule_booking", "cancel_booking")
+CALL_TOOLS = ("call_business", "ask_business", "get_quotes", "check_stock", "reschedule_booking", "cancel_booking",
+              "hold_for_me", "lower_my_bill")
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -72,24 +74,37 @@ def spoken_day(value: str | None) -> str:
 
 # ── Preparing a call ──────────────────────────────────────────────────────────
 
+def _places_to_call(params: dict, one_per_business: bool) -> list[dict]:
+    """The places from search_places to call one after another (top pick first), with a phone number."""
+    found = [{"name": params.get("business_name"), "phone_number": params.get("phone_number"),
+              "address": params.get("address")}] + list(params.get("alternatives") or [])
+    reachable = [p for p in found if p.get("name") and (p.get("phone_number") or settings.TEST_BUSINESS_PHONE)]
+    count = max(1, min(_int(params.get("count")) or 3, 5))
+    if not one_per_business:
+        numbers, places = set(), []
+        for place in reachable:
+            number = place.get("phone_number") or place["name"]
+            if number not in numbers:
+                numbers.add(number)
+                places.append(place)
+        return places[:count]
+    # Branches of one chain usually quote the same price, compare different businesses first.
+    seen, distinct, repeats = set(), [], []
+    for place in reachable:
+        key = place["name"].lower().strip()
+        (repeats if key in seen else distinct).append(place)
+        seen.add(key)
+    # A second branch of a chain adds nothing once there are two different businesses to compare.
+    return (distinct if len(distinct) >= 2 else distinct + repeats)[:count]
+
+
 async def prepare(tool: str, params: dict) -> dict:
     """The call record fields for a tool invocation, or {"status": "error"/"skipped", ...}."""
     user_id = params.get("user_id")
     common = {"user_id": user_id, "task_id": params.get("task_id"), "step_position": params.get("step_position")}
 
     if tool == "get_quotes":
-        found = [{"name": params.get("business_name"), "phone_number": params.get("phone_number"),
-                  "address": params.get("address")}] + list(params.get("alternatives") or [])
-        reachable = [p for p in found if p.get("name") and (p.get("phone_number") or settings.TEST_BUSINESS_PHONE)]
-        count = max(1, min(_int(params.get("count")) or 3, 5))
-        # Branches of one chain usually quote the same price, compare different businesses first.
-        seen, distinct, repeats = set(), [], []
-        for place in reachable:
-            key = place["name"].lower().strip()
-            (repeats if key in seen else distinct).append(place)
-            seen.add(key)
-        # A second branch of a chain adds nothing once there are two different businesses to compare.
-        places = (distinct if len(distinct) >= 2 else distinct + repeats)[:count]
+        places = _places_to_call(params, one_per_business=True)
         question = (params.get("question") or "").strip()
         if not places:
             return {"status": "skipped", "message": "No places with a phone number to call"}
@@ -102,6 +117,51 @@ async def prepare(tool: str, params: dict) -> dict:
             "business_name": first["name"], "business_phone": first.get("phone_number"), "address": first.get("address"),
             "date": params.get("date"), "time": friendly_time(params.get("time")),
             "quote_queue": places[1:], "quotes": [], "quote_total": len(places), "alternatives": [],
+        }
+
+    if tool == "check_stock":
+        # Branches of one chain stock differently, so every store counts here.
+        places = _places_to_call(params, one_per_business=False)
+        item = (params.get("item") or params.get("service") or "").strip()
+        if not places:
+            return {"status": "skipped", "message": "No stores with a phone number to call"}
+        if not item:
+            return {"status": "error", "message": "No item to ask about"}
+        first = places[0]
+        return {
+            **common, "purpose": "stock", "item": item, "service": item,
+            "question": (params.get("question") or "").strip() or f"do you have {item} in stock?",
+            "business_name": first["name"], "business_phone": first.get("phone_number"), "address": first.get("address"),
+            "quote_queue": places[1:], "quotes": [], "quote_total": len(places), "alternatives": [],
+        }
+
+    if tool == "hold_for_me":
+        business = params.get("business_name") or params.get("name")
+        if not business:
+            return {"status": "skipped", "message": "No company was found to call"}
+        user_phone = e164((await build_user_context(user_id)).get("phone"))
+        if not user_phone:
+            return {"status": "error", "message": "I need your phone number to connect you, add it in Memory "
+                                                  "as “phone” and try again"}
+        return {
+            **common, "purpose": "hold", "business_name": business, "business_phone": params.get("phone_number"),
+            "address": params.get("address"), "reason": (params.get("reason") or "").strip(),
+            "user_phone": user_phone, "alternatives": [],
+        }
+
+    if tool == "lower_my_bill":
+        business = params.get("business_name") or params.get("name")
+        if not business:
+            return {"status": "skipped", "message": "No company was found to call"}
+        service = (params.get("service") or "").strip() or "monthly"
+        return {
+            **common, "purpose": "bills", "business_name": business, "business_phone": params.get("phone_number"),
+            "address": params.get("address"), "service": service,
+            "current_bill": (str(params.get("current_bill") or "")).strip() or None,
+            "reason": f"Lower the {service} bill: reach billing, loyalty or retention (often under cancelling service)",
+            # Optional: only needed if they want to verify the account holder.
+            "user_phone": e164((await build_user_context(user_id)).get("phone")),
+            "alternatives": [], "offers": [],
         }
 
     if tool in ("call_business", "ask_business"):
@@ -169,12 +229,25 @@ def describe(call: dict) -> str:
     """One sentence for the approval card."""
     business, day = call["business_name"], spoken_day(call.get("date"))
     purpose = call["purpose"]
+    if purpose == "hold":
+        about = f" about “{call['reason']}”" if call.get("reason") else ""
+        return (f"Call {business}{about}, get through their phone menu and wait on hold (up to "
+                f"{settings.MAX_HOLD_MINUTES} min), then call you at {call['user_phone']} when a person answers")
+    if purpose == "bills":
+        verify = (f", and call you at {call['user_phone']} to connect you if they need to verify the account"
+                  if call.get("user_phone") else "")
+        return (f"Call {business} about your {call['service']} bill, ask what offers they have to keep you and "
+                f"report back. Jarvis won't accept anything{verify}")
     if purpose == "inquire":
         return f"Call {business} and ask: “{call['question']}”"
     if purpose == "quote":
         names = [business] + [q["name"] for q in call.get("quote_queue", [])]
         listed = ", ".join(names[:-1]) + f" and {names[-1]}" if len(names) > 1 else names[0]
         return f"Call {listed} one after another and ask: “{call['question']}”"
+    if purpose == "stock":
+        names = [business] + [q["name"] for q in call.get("quote_queue", [])]
+        listed = ", ".join(names[:-1]) + f" and {names[-1]}" if len(names) > 1 else names[0]
+        return f"Call {listed} one after another to check if they have {call['item']} in stock"
     if purpose == "cancel":
         return f"Call {business} to cancel your {call['service']} on {spoken_day(call['original_date'])} at {call['original_time']}"
     if purpose == "reschedule":
@@ -194,13 +267,19 @@ async def preview(tool: str, params: dict) -> dict:
     if not to_number:
         return {"status": "skipped", "business": call["business_name"], "message": reason}
     names = [a.get("name") for a in call.get("alternatives", []) if a.get("name")]
+    # The executor passes the user's regular when it is the place being called.
+    regular = call["purpose"] == "book" and (params.get("regular") or {}).get("business_name") == call["business_name"]
+    message = describe(call)
+    if regular:
+        message = message.replace(f"Call {call['business_name']}", f"Call your regular, {call['business_name']},", 1)
     return {
         "status": "awaiting_approval",
         "business": call["business_name"],
         "address": call.get("address"),
         "dialing": reason,
         "alternatives": names[: settings.MAX_CALL_ATTEMPTS - 1],
-        "message": describe(call),
+        "regular": regular,
+        "message": message,
     }
 
 
@@ -223,8 +302,13 @@ async def place_call(**fields) -> dict:
 
     from twilio.rest import Client
 
+    # Hard stop for long calls: hold time plus time to talk once connected.
+    extra = ({"time_limit": (settings.MAX_HOLD_MINUTES + settings.MAX_CONNECTED_MINUTES) * 60}
+             if fields["purpose"] in HOLD_PURPOSES else {})
+
     def dial():
         return Client(settings.TWILIO_ACCOUNT_SID, settings.TWILIO_AUTH_TOKEN).calls.create(
+            **extra,
             to=to_number,
             from_=settings.TWILIO_PHONE_NUMBER,
             url=f"{public_url}/voice/outbound?cid={cid}",
@@ -250,12 +334,35 @@ async def place_call(**fields) -> dict:
 async def _simulate(call: dict) -> dict:
     business, purpose = call["business_name"], call["purpose"]
     base = {"simulated": True, "business": business}
+    if purpose == "bills":
+        offer = {"price": "$55/month", "term": "12 months", "conditions": "simulated"}
+        return {**base, "status": "offered", "offers": [offer],
+                "message": f"Simulated: {business} will drop it to $55/month for 12 months. "
+                           "Set Twilio keys to really call"}
+    if purpose == "hold":
+        return {**base, "status": "connected",
+                "message": f"Simulated: Jarvis would wait on hold with {business} and call you at "
+                           f"{call['user_phone']} when a person answers, set Twilio keys to really call"}
     if purpose == "quote":
         names = [business] + [q["name"] for q in call.get("quote_queue", [])]
         quotes = [{"business": n, "price": f"${55 + 10 * i}", "earliest": "tomorrow morning", "status": "quoted",
                    "answer": "(simulated quote)"} for i, n in enumerate(names)]
         return {**base, "status": "quoted", "quotes": quotes,
                 "message": f"Simulated quotes from {len(quotes)} places, set Twilio keys to really call"}
+    if purpose == "stock":
+        names = [business] + [q["name"] for q in call.get("quote_queue", [])]
+        samples = [
+            {"status": "checked", "in_stock": True, "price": "$499", "can_hold": True,
+             "notes": "(simulated) Two left, they can hold one until closing"},
+            {"status": "checked", "in_stock": False, "price": None, "can_hold": None,
+             "notes": "(simulated) Sold out, more expected next week"},
+            {"status": "no_answer", "in_stock": None, "price": None, "can_hold": None,
+             "notes": "(simulated) Didn't answer"},
+        ]
+        from app.services.call_flow import sort_stores
+        stores = sort_stores([{"business": n, **samples[i % len(samples)]} for i, n in enumerate(names)])
+        return {**base, "status": "checked", "item": call["item"], "stores": stores,
+                "message": f"Simulated stock check of {len(stores)} stores, set Twilio keys to really call"}
     if purpose == "inquire":
         return {**base, "status": "answered", "answer": "(simulated) Yes, they can help with that.",
                 "message": f"Simulated call, set Twilio keys to really ask {business}"}
@@ -287,6 +394,10 @@ async def get_quotes(params: dict) -> dict:
     return await _run("get_quotes", params)
 
 
+async def check_stock(params: dict) -> dict:
+    return await _run("check_stock", params)
+
+
 async def ask_business(params: dict) -> dict:
     return await _run("ask_business", params)
 
@@ -297,3 +408,11 @@ async def reschedule_booking(params: dict) -> dict:
 
 async def cancel_booking(params: dict) -> dict:
     return await _run("cancel_booking", params)
+
+
+async def hold_for_me(params: dict) -> dict:
+    return await _run("hold_for_me", params)
+
+
+async def lower_my_bill(params: dict) -> dict:
+    return await _run("lower_my_bill", params)

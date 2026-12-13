@@ -5,12 +5,13 @@ from datetime import timedelta
 from app.agents.executor import TOOLS
 from app.agents.memory import build_user_context
 from app.agents.prompts import PLANNER_PROMPT
+from app.services.bookings import list_regulars
 from app.services.llm_service import complete_json
 from app.tools.timeparse import now
 
 logger = logging.getLogger(__name__)
 
-MAX_STEPS = 6
+MAX_STEPS = 10  # a day plan: plan_day, then a call and a calendar step per booking
 
 
 def _system_prompt() -> str:
@@ -43,7 +44,11 @@ async def plan_task(user_input: str, user_id: str | None) -> dict:
 
     Raises LLMError when the model is unavailable or returns unusable output.
     """
-    context = await build_user_context(user_id)
+    context: dict = await build_user_context(user_id)
+    if user_id:
+        # The places they keep going back to, e.g. "haircut": "High Altitude Barbershop, usually 2pm".
+        context["regulars"] = {r["service"]: f"{r['business_name']}, usually {r['time']}" if r["time"]
+                               else r["business_name"] for r in await list_regulars(user_id)}
     prompt = (
         f"USER REQUEST: {user_input}\n\n"
         f"USER CONTEXT:\n{json.dumps({k: v for k, v in context.items() if v}, indent=2)}"

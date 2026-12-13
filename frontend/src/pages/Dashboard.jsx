@@ -2,8 +2,8 @@ import { Bell, BellOff, Brain, CalendarDays, History, LogOut, Phone, Sparkles, X
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
-  TERMINAL, checkHealth, deleteTask, errorMessage, fetchBookings, fetchTask, fetchTasks, pollTask, sendCommand,
-  waitingOnCall,
+  TERMINAL, checkHealth, deleteTask, errorMessage, fetchBookings, fetchCalls, fetchTask, fetchTasks, pollTask,
+  sendCommand, waitingOnCall,
 } from '../api'
 import CommandInput from '../components/CommandInput'
 import IntegrationNotice from '../components/IntegrationNotice'
@@ -61,6 +61,30 @@ function NotifyToggle() {
   )
 }
 
+const IMPORTANT_CALLS = ['appointment', 'delivery', 'personal']
+
+/** Notifies about screened calls worth a look (not spam), once Jarvis has the message. */
+function useScreenedCallAlerts() {
+  useEffect(() => {
+    let seen = null
+    const check = async () => {
+      if (!notificationsOn()) return
+      try {
+        const { calls } = await fetchCalls()
+        const done = calls.filter((c) => c.purpose === 'screen' && !c.active)
+        if (seen) {
+          done.filter((c) => !seen.has(c.call_id) && IMPORTANT_CALLS.includes(c.category)).forEach((c) =>
+            notify(`Call from ${c.caller_name || c.caller || 'someone'}`, c.summary || c.reason || c.message || ''))
+        }
+        seen = new Set(done.map((c) => c.call_id))
+      } catch { /* try again next time */ }
+    }
+    check()
+    const timer = setInterval(check, 20000)
+    return () => clearInterval(timer)
+  }, [])
+}
+
 function EmptyState({ name, onTry }) {
   const examples = [
     ['Book', 'Book me a haircut tomorrow afternoon'],
@@ -99,6 +123,7 @@ export default function Dashboard() {
   const [drawer, setDrawer] = useState(false)
   const poll = useRef(null)
   const mainRef = useRef(null)
+  useScreenedCallAlerts()
 
   const loadTasks = useCallback(() => fetchTasks().then(setTasks).catch(() => {}).finally(() => setLoadingTasks(false)), [])
   const loadBookings = useCallback(() => fetchBookings().then((b) => setUpcomingCount(b.length)).catch(() => {}), [])

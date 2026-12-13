@@ -1,9 +1,12 @@
 import {
-  CalendarCheck, CalendarClock, CalendarPlus, CalendarX, ChevronDown, ExternalLink, MapPin, MessageCircleQuestion,
-  Phone, Receipt, Star, Wrench,
+  CalendarCheck, CalendarClock, CalendarPlus, CalendarX, ChevronDown, ExternalLink, Headset, MapPin,
+  MessageCircleQuestion, PackageSearch, Phone, PiggyBank, Receipt, Route, Star, Wrench,
 } from 'lucide-react'
 import { useState } from 'react'
+import { offerText } from '../lib/callPhase'
+import Itinerary from './Itinerary'
 import QuoteTable from './QuoteTable'
+import StockTable from './StockTable'
 import StatusBadge from './StatusBadge'
 
 const TOOLS = {
@@ -12,11 +15,18 @@ const TOOLS = {
   call_business:      { icon: Phone, label: 'Call to book' },
   ask_business:       { icon: MessageCircleQuestion, label: 'Call to ask' },
   get_quotes:         { icon: Receipt, label: 'Get quotes' },
+  check_stock:        { icon: PackageSearch, label: 'Check stock' },
   reschedule_booking: { icon: CalendarClock, label: 'Call to reschedule' },
   cancel_booking:     { icon: CalendarX, label: 'Call to cancel' },
+  hold_for_me:        { icon: Headset, label: 'Hold for me' },
+  lower_my_bill:      { icon: PiggyBank, label: 'Lower my bill' },
   add_to_calendar:    { icon: CalendarPlus, label: 'Add to calendar' },
+  plan_day:           { icon: Route, label: 'Plan the day' },
 }
-const CALL_TOOLS = new Set(['call_business', 'ask_business', 'get_quotes', 'reschedule_booking', 'cancel_booking'])
+const CALL_TOOLS = new Set([
+  'call_business', 'ask_business', 'get_quotes', 'check_stock', 'reschedule_booking', 'cancel_booking', 'hold_for_me',
+  'lower_my_bill',
+])
 
 const hm = (iso) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
 
@@ -73,6 +83,13 @@ function Message({ output }) {
       ) : (
         <p className="text-ink-200">{output.message || 'Done.'}</p>
       )}
+      {output.offers?.length > 0 && (
+        <ul className="space-y-1">
+          {output.offers.map((offer, i) => (
+            <li key={i} className="rounded-lg bg-ok/10 px-3 py-1.5 text-ink-100">{offerText(offer)}</li>
+          ))}
+        </ul>
+      )}
       {output.link && (
         <a href={output.link} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-brand-soft hover:underline">
           Open in Google Calendar <ExternalLink size={12} />
@@ -84,9 +101,11 @@ function Message({ output }) {
 
 const BODIES = { search_places: Places, check_calendar: Calendar }
 
-export default function StepRow({ step, index, taskId, onOpenVoice, onTaskStarted }) {
+export default function StepRow({ step, index, taskId, steps, onOpenVoice, onTaskStarted }) {
   const [open, setOpen] = useState(
-    step.tool === 'search_places' || step.status === 'failed' || (step.tool === 'get_quotes' && !!step.output?.quotes),
+    step.tool === 'search_places' || step.tool === 'plan_day' || step.status === 'failed'
+      || (step.tool === 'get_quotes' && !!step.output?.quotes)
+      || (step.tool === 'check_stock' && !!step.output?.stores),
   )
   const meta = TOOLS[step.tool] || { icon: Wrench, label: step.tool }
   const Icon = meta.icon
@@ -117,7 +136,11 @@ export default function StepRow({ step, index, taskId, onOpenVoice, onTaskStarte
         <div className="border-t border-ink-700/60 px-4 py-3 text-sm">
           {step.tool === 'get_quotes' && output.quotes
             ? <QuoteTable taskId={taskId} output={output} onTaskStarted={onTaskStarted} />
-            : <Body output={output} />}
+            : step.tool === 'check_stock' && output.stores
+              ? <StockTable output={output} />
+              : step.tool === 'plan_day' && output.itinerary
+                ? <Itinerary output={output} steps={steps} />
+                : <Body output={output} />}
           {CALL_TOOLS.has(step.tool) && output.call_id && onOpenVoice && (
             <button type="button" onClick={onOpenVoice} className="mt-2 text-xs text-brand-soft hover:underline">
               Follow the call →

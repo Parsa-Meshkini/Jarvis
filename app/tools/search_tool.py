@@ -21,6 +21,7 @@ FIELD_MASK = ",".join(
     for f in (
         "id", "displayName", "formattedAddress", "rating", "userRatingCount",
         "nationalPhoneNumber", "internationalPhoneNumber", "currentOpeningHours.openNow", "googleMapsUri",
+        "location",
     )
 )
 LEGACY_GEOCODE = "https://maps.googleapis.com/maps/api/geocode/json"
@@ -30,6 +31,14 @@ LEGACY_DETAILS = "https://maps.googleapis.com/maps/api/place/details/json"
 
 class _NewApiUnavailable(Exception):
     pass
+
+
+def _point(raw: dict | None) -> dict | None:
+    """{"lat", "lng"} from either API's location shape, used for travel estimates."""
+    if not raw:
+        return None
+    lat, lng = raw.get("latitude", raw.get("lat")), raw.get("longitude", raw.get("lng"))
+    return {"lat": lat, "lng": lng} if lat is not None and lng is not None else None
 
 
 async def _search_new_api(client: httpx.AsyncClient, query: str, location: str) -> list[dict]:
@@ -51,6 +60,7 @@ async def _search_new_api(client: httpx.AsyncClient, query: str, location: str) 
             "open_now":     p.get("currentOpeningHours", {}).get("openNow"),
             "maps_url":     p.get("googleMapsUri"),
             "place_id":     p.get("id"),
+            "location":     _point(p.get("location")),
         }
         for p in res.json().get("places", [])
     ]
@@ -81,6 +91,7 @@ async def _search_legacy_api(client: httpx.AsyncClient, query: str, location: st
             "open_now":     p.get("opening_hours", {}).get("open_now"),
             "maps_url":     f"https://www.google.com/maps/place/?q=place_id:{p.get('place_id')}",
             "place_id":     p.get("place_id"),
+            "location":     _point(p.get("geometry", {}).get("location")),
         })
 
     # Nearby Search has no phone numbers; look up the top pick only.
