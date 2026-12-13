@@ -35,6 +35,7 @@ import pytest_asyncio  # noqa: E402
 from sqlalchemy import delete  # noqa: E402
 
 import app.core.redis as redis_module  # noqa: E402
+from app.core import ratelimit  # noqa: E402
 from app.database import AsyncSessionLocal, Base, engine, init_db  # noqa: E402
 from app.main import app  # noqa: E402
 from app.services import voice_calls  # noqa: E402
@@ -68,6 +69,7 @@ async def _clean_state():
     if client is not None:
         await client.flushdb()
     voice_calls.reset_memory_store()
+    ratelimit.reset_memory_store()
     yield
 
 
