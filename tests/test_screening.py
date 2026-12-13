@@ -118,6 +118,18 @@ async def test_silence_ends_a_screened_call(client, signed):  # noqa: F811
     assert (await voice_calls.get_call(cid))["status"] == "ended"
 
 
+async def test_a_caller_hanging_up_mid_screen_does_not_stay_live(client, signed, monkeypatch):  # noqa: F811
+    _, headers = await make_user(client)
+    _, cid = await ring(signed)
+    assert [c["call_id"] for c in (await client.get("/voice/active", headers=headers)).json()["active_calls"]] == [cid]
+
+    # Twilio sends nothing when an inbound caller hangs up; the record just goes quiet.
+    monkeypatch.setattr(voice_calls, "INBOUND_IDLE_SECONDS", -1)
+    assert (await client.get("/voice/active", headers=headers)).json()["active_calls"] == []
+    listed = (await client.get("/voice/calls", headers=headers)).json()["calls"][0]
+    assert listed["status"] == "ended" and listed["active"] is False
+
+
 async def test_blocked_numbers_are_rejected(client, signed):  # noqa: F811
     _, headers = await make_user(client)
     res = await client.post("/screening/rules", json={"phone": "(647) 555-0199", "action": "block", "label": "Spam"},

@@ -15,6 +15,8 @@ TTL_SECONDS = 24 * 3600
 # Messages from screened calls are worth keeping longer than a day.
 KEEP_SECONDS = {"screen": 30 * 24 * 3600}
 ACTIVE_STATUSES = {"queued", "initiated", "ringing", "answered", "in-progress", "calling"}
+# An inbound call with no webhook for this long has been hung up.
+INBOUND_IDLE_SECONDS = 2 * 60
 
 _memory: dict[str, dict[str, Any]] = {}
 
@@ -104,21 +106,38 @@ async def list_calls(user_id: str, active_only: bool = False) -> list[dict[str, 
         ids = await redis.smembers(_user_key(user_id))
         calls = [c for c in [await get_call(i) for i in ids] if c]
     if active_only:
-        calls = [c for c in calls if c.get("status") in ACTIVE_STATUSES]
+        calls = [c for c in calls if status_of(c) in ACTIVE_STATUSES]
     return sorted(calls, key=lambda c: c.get("created_at", ""), reverse=True)
+
+
+def status_of(call: dict[str, Any]) -> str | None:
+    """The call's status, treating an inbound call that went quiet as ended.
+
+    Inbound calls get no status callback, so a caller hanging up mid-call
+    would otherwise leave the record "in-progress" until it expires.
+    """
+    status = call.get("status")
+    if status not in ACTIVE_STATUSES or call.get("direction") != "inbound":
+        return status
+    try:
+        updated = datetime.fromisoformat(call["updated_at"])
+    except (KeyError, TypeError, ValueError):
+        return status
+    return "ended" if (datetime.now(timezone.utc) - updated).total_seconds() > INBOUND_IDLE_SECONDS else status
 
 
 def summarize(call: dict[str, Any]) -> dict[str, Any]:
     """The fields the dashboard needs, without internal slot state."""
     transcript = call.get("transcript") or []
+    status = status_of(call)
     return {
         "call_id": call["call_id"],
         "direction": call.get("direction"),
         "purpose": call.get("purpose", "book"),
-        "status": call.get("status"),
+        "status": status,
         "summary": call.get("summary"),
         "answer": call.get("answer"),
-        "active": call.get("status") in ACTIVE_STATUSES,
+        "active": status in ACTIVE_STATUSES,
         "business": call.get("business_name"),
         "service": call.get("service"),
         "date": call.get("date"),
