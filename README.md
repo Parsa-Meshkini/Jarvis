@@ -51,7 +51,7 @@ Jarvis:  ✓ Search places     High Altitude Barbershop · ★ 5.0
 - **Your data**, download everything Jarvis keeps about you (requests, bookings, call transcripts, memory, screening rules) as one JSON file, or delete your account and all of it from the Memory tab. Deleting also disconnects Google.
 - **Test mode**: while `TEST_BUSINESS_PHONE` is set, every call rings *your* phone instead of the business.
 
-**Answer your phone**, give out your Twilio number and Jarvis screens it: anyone who isn't you hears that it's an AI assistant, gets asked who's calling and why, and leaves a message. Calls are tagged (appointment, delivery, business, personal, likely spam), spam gets a polite goodbye, and the Calls tab shows the caller, reason and message. Numbers you allow are put straight through to your phone, blocked numbers are rejected.
+**Answer your phone**, give out your Twilio number and Jarvis screens it: anyone who isn't you hears that it's an AI assistant, gets asked who's calling and why, and leaves a message. Calls are tagged (appointment, delivery, business, personal, likely spam), spam gets a polite goodbye, and the Calls tab shows the caller, reason and message. Numbers you allow are put straight through to your phone, blocked numbers are rejected. A number that calls more than `SCREEN_CALLS_PER_HOUR` times an hour (default 5) is rejected too, so robocallers can't run up your bill.
 
 **Brief you in the morning** (opt-in), Jarvis phones you at the time you pick and reads today's bookings, your calendar and anything waiting for your OK. Reply with a change ("move my 3pm haircut to 5") and it becomes a task, which still asks before any call. Turn it on in Memory.
 

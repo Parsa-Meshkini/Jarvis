@@ -25,6 +25,7 @@ from twilio.twiml.voice_response import Dial, Gather, VoiceResponse
 
 from app.agents.memory import build_user_context, find_user_by_phone
 from app.agents.prompts import INBOUND_PROMPT
+from app.core import ratelimit
 from app.core.config import settings
 from app.core.public_url import get_public_url
 from app.services import audio_cache, bill_flow, briefing, call_flow, hold_flow, screening, voice_calls, voices
@@ -386,6 +387,16 @@ async def _screen(form: dict, owner: str) -> Response:
         twiml = VoiceResponse()
         twiml.say("One moment, putting you through.", voice=POLLY_VOICE)
         twiml.dial(phone, caller_id=caller or None)
+        return Response(str(twiml), media_type="application/xml")
+
+    # Each screened call is several LLM turns plus Twilio time; a robocaller
+    # redialling shouldn't run that up. Rejected calls aren't billed.
+    within, _ = await ratelimit.allow("screen", f"{owner}:{caller or 'unknown'}", settings.SCREEN_CALLS_PER_HOUR, 3600)
+    if not within:
+        await voice_calls.create_call(**fields, status="blocked", category="spam",
+                                      summary="Called too many times in an hour, the call was rejected")
+        twiml = VoiceResponse()
+        twiml.reject()
         return Response(str(twiml), media_type="application/xml")
 
     name = await screening.owner_name(owner)

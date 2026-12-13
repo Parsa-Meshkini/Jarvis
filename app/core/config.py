@@ -75,6 +75,8 @@ class Settings(BaseSettings):
     CALL_SCREENING: bool = True
     SCREENING_OWNER_EMAIL: str = ""
     MAX_SCREEN_TURNS: int = 4
+    # Screened calls taken from one number per hour; more are rejected (0 = no limit).
+    SCREEN_CALLS_PER_HOUR: int = 5
     # Morning briefing call (opt-in per user): the default time in TIMEZONE, and how
     # late a briefing may still go out if the worker was down at that time.
     BRIEFING_DEFAULT_TIME: str = "08:00"

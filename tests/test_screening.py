@@ -221,3 +221,27 @@ async def test_a_name_containing_bye_does_not_end_the_call(client, signed, scree
     queue.append(line("Thanks Mr. Byers, what's it about?"))
     res = await signed(f"/voice/screen-respond?cid={cid}", {"SpeechResult": "Hi, it's Tom Byers"})
     assert "<Hangup" not in res.text
+
+
+async def test_a_number_that_keeps_calling_is_rejected(client, signed, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(settings, "SCREEN_CALLS_PER_HOUR", 2)
+    user, headers = await make_user(client)
+    for _ in range(2):
+        res, cid = await ring(signed)
+        assert cid and "<Reject" not in res.text
+    res, cid = await ring(signed)
+    assert "<Reject" in res.text and cid is None
+
+    calls = (await client.get("/voice/calls", headers=headers)).json()["calls"]
+    assert calls[0]["status"] == "blocked" and "too many times" in calls[0]["summary"]
+    # Someone else calling isn't affected.
+    res, cid = await ring(signed, caller="+16475550100")
+    assert cid and "<Reject" not in res.text
+
+
+async def test_screening_limit_can_be_turned_off(client, signed, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(settings, "SCREEN_CALLS_PER_HOUR", 0)
+    await make_user(client)
+    for _ in range(4):
+        res, cid = await ring(signed)
+        assert cid
