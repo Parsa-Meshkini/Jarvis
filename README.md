@@ -45,7 +45,7 @@ Jarvis:  ✓ Search places     High Altitude Barbershop · ★ 5.0
 - An **approval card** before every real call, nothing is dialled without your tap.
 - **Hang up** any call Jarvis is making from the live call bar. Jarvis ends it and doesn't move on to the next place; results it already got (quotes, stock) are kept.
 - A **live transcript** of every call, plus a short summary afterwards, kept in the Calls tab for `CALL_HISTORY_DAYS` (default 30).
-- **Calling hours**, Jarvis only phones businesses between 8am and 9pm your time (`BUSINESS_CALL_HOURS`, blank for any time; test mode isn't affected), and tries places Google says are open before ones that are closed.
+- **Calling hours**, Jarvis only phones businesses between 8am and 9pm your time (`BUSINESS_CALL_HOURS`, blank for any time; test mode isn't affected). Approve a call at night and it's scheduled for when calling hours start, with a Don't call button until then. Places Google says are open are tried before ones that are closed.
 - **Daily call cap**, each account places at most `MAX_CALLS_PER_DAY` real calls to businesses a day (default 25, 0 for no cap), since one request can dial several places. Past the cap, Jarvis skips the call and tells you why.
 - **Rate limits**, sign-in attempts, sign-ups and new requests are capped (`LOGIN_RATE_LIMIT`, `REGISTER_RATE_LIMIT`, `COMMAND_RATE_LIMIT`, 0 turns one off), so nobody can guess passwords or run up your OpenAI bill.
 - **Your data**, download everything Jarvis keeps about you (requests, bookings, call transcripts, memory, screening rules) as one JSON file, or delete your account and all of it from the Memory tab. Deleting also disconnects Google.

@@ -7,7 +7,7 @@ Twilio keys, returns a clearly simulated result.
 import asyncio
 import logging
 import uuid
-from datetime import time
+from datetime import datetime, time, timedelta
 
 from app.agents.memory import build_user_context
 from app.core import ratelimit
@@ -308,6 +308,14 @@ def outside_calling_hours() -> str | None:
         return None
     span = f"{friendly_time(start.strftime('%H:%M'))} and {friendly_time(end.strftime('%H:%M'))}"
     return f"Jarvis only calls businesses between {span}, ask again then"
+
+
+def next_calling_time() -> datetime:
+    """When calling hours next start (today if it's still early, else tomorrow)."""
+    start, _ = calling_hours() or (time(8), time(21))
+    current = now()
+    opening = current.replace(hour=start.hour, minute=start.minute, second=0, microsecond=0)
+    return opening if current < opening else opening + timedelta(days=1)
 
 
 async def place_call(**fields) -> dict:

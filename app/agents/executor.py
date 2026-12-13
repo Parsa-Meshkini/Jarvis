@@ -20,9 +20,10 @@ from app.tools.calendar_tool import add_to_calendar, check_calendar
 from app.tools.day_planner import plan_day
 from app.tools.calling import (
     CALL_TOOLS, RESERVATION_WORDS, ask_business, call_business, cancel_booking, check_stock, get_quotes, hold_for_me,
-    lower_my_bill, preview, reschedule_booking,
+    lower_my_bill, next_calling_time, outside_calling_hours, preview, reschedule_booking,
 )
 from app.tools.search_tool import search_places
+from app.tools.timeparse import friendly_time, now
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +52,7 @@ def step_status(output: dict) -> str:
     status = output.get("status")
     if status in ("error", "failed"):
         return "failed"
-    if status in ("skipped", "deferred", "awaiting_approval"):
+    if status in ("skipped", "deferred", "awaiting_approval", "scheduled"):
         return status
     return "completed"
 
@@ -59,6 +60,8 @@ def step_status(output: dict) -> str:
 def overall_status(statuses: list[str]) -> str:
     if "awaiting_approval" in statuses:
         return "awaiting_approval"
+    if "scheduled" in statuses:
+        return "scheduled"
     if not statuses or "completed" not in statuses:
         return "failed"
     if "failed" in statuses or "skipped" in statuses:
@@ -202,6 +205,9 @@ def summarize(results: list[dict]) -> str:
         out, tool, status = r.get("output") or {}, r["tool"], r["status"]
         if status in ("pending", "awaiting_approval"):
             continue
+        if status == "scheduled":
+            parts.append(out.get("message") or "")
+            continue
         if status == "failed":
             parts.append(out.get("message") or f"{tool} failed")
         elif tool == "search_places" and out.get("top_pick"):
@@ -267,6 +273,12 @@ async def execute_plan(
         elif _needs_approval(tool_name) and not (approved and position == start_at):
             output = await preview(tool_name, params)
             _learn(tool_name, output, scope)
+        elif tool_name in CALL_TOOLS and settings.twilio_configured and outside_calling_hours():
+            # Too late or early to phone a business: wait for calling hours, then call.
+            when = next_calling_time()
+            output = {"status": "scheduled", "scheduled_for": when.isoformat(),
+                      "message": f"Outside calling hours, Jarvis will call at {friendly_time(when.strftime('%H:%M'))} "
+                                 f"{'today' if when.date() == now().date() else 'tomorrow'}"}
         else:
             try:
                 output = await tool(params)
@@ -283,7 +295,7 @@ async def execute_plan(
         results.append(result)
         if on_step:
             await on_step(result)
-        if result["status"] == "awaiting_approval":
+        if result["status"] in ("awaiting_approval", "scheduled"):
             paused_at = position
             break
 

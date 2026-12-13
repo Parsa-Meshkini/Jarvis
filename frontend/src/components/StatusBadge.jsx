@@ -17,6 +17,7 @@ const STYLES = {
   'no-answer':   ['text-warn', 'bg-warn', 'no answer'],
   busy:          ['text-warn', 'bg-warn', 'line busy'],
   awaiting_approval: ['text-brand-soft', 'bg-brand', 'needs your OK'],
+  scheduled:     ['text-brand-cyan', 'bg-brand-cyan', 'call scheduled'],
   answered:      ['text-ok', 'bg-ok', 'answered'],
   cancelled:     ['text-ink-300', 'bg-ink-400', 'cancelled'],
   stopped:       ['text-ink-300', 'bg-ink-400', 'you hung up'],
