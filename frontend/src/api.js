@@ -74,6 +74,9 @@ export const fetchCall = (callId) => data(api.get(`/voice/calls/${callId}`))
 export const fetchScreening = () => data(api.get('/screening'))
 export const saveScreenRule = (phone, action, label) => data(api.post('/screening/rules', { phone, action, label }))
 export const deleteScreenRule = (ruleId) => data(api.delete(`/screening/rules/${ruleId}`))
+export const fetchBriefing = () => data(api.get('/briefing'))
+export const saveBriefing = (enabled, time) => data(api.put('/briefing', { enabled, time }))
+export const previewBriefing = () => data(api.get('/briefing/preview'))
 
 // "awaiting_approval" ends a poll too: nothing happens until the user decides.
 export const TERMINAL = ['completed', 'partial', 'failed', 'awaiting_approval']

@@ -48,6 +48,8 @@ Jarvis:  ✓ Search places     High Altitude Barbershop · ★ 5.0
 
 **Answer your phone**, give out your Twilio number and Jarvis screens it: anyone who isn't you hears that it's an AI assistant, gets asked who's calling and why, and leaves a message. Calls are tagged (appointment, delivery, business, personal, likely spam), spam gets a polite goodbye, and the Calls tab shows the caller, reason and message. Numbers you allow are put straight through to your phone, blocked numbers are rejected.
 
+**Brief you in the morning** (opt-in), Jarvis phones you at the time you pick and reads today's bookings, your calendar and anything waiting for your OK. Reply with a change ("move my 3pm haircut to 5") and it becomes a task, which still asks before any call. Turn it on in Memory.
+
 **Fit your day**, checks your Google Calendar before booking, adds confirmed bookings with free reminders, remembers your name, area and preferred times, and lets you pick Jarvis's voice. Type or speak commands.
 
 ## How it works
@@ -118,7 +120,7 @@ Everything runs on free tiers except the calls themselves.
 |---|---|
 | OpenAI (`gpt-4o-mini`) | A fraction of a cent per request or call |
 | Google Places / Calendar | Free tier covers personal use |
-| Twilio | Pay per minute (trial credit covers testing); calls from your Twilio number |
+| Twilio | Pay per minute (trial credit covers testing); calls from your Twilio number. The morning briefing is off by default; when on, it's one short outbound call a day |
 | ElevenLabs | Free plan: 10,000 characters a month (~15–20 calls). Then Jarvis switches to Twilio's standard voice automatically |
 | Reminders, voice input, notifications | Free (Google Calendar reminders, the browser's own speech recognition and notifications) |
 
@@ -157,7 +159,7 @@ app/
   models/      users, tasks, steps, bookings, preferences
   services/    task runner, call conversation (call_flow), call state, bookings, voices, LLM client
   tools/       search, calendar, calling (book / ask / quote / stock / reschedule / cancel / hold / bills), day planner + travel times, date & time parsing
-  workers/     background worker + daily repeat-booking job
+  workers/     background worker + daily repeat-booking and morning briefing jobs
 frontend/      React + Vite + Tailwind dashboard; public/brand has the logo and its alternatives
 tests/         pytest suite
 scripts/       Twilio helpers
@@ -180,6 +182,7 @@ scripts/       Twilio helpers
 | GET / PUT | `/voices`, `/voices/selected` | Jarvis's call voice |
 | GET | `/voice/calls`, `/voice/calls/{id}` | Calls, live transcripts and summaries |
 | GET / POST / DELETE | `/screening`, `/screening/rules`, `/screening/rules/{id}` | Call screening allow and block list |
+| GET / PUT | `/briefing`, `/briefing/preview` | Morning briefing call settings, and what it would say now |
 | GET | `/integrations`, `/health` | What's configured; database and Redis status |
 
 ## Known limitations

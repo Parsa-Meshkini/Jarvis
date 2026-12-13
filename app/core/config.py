@@ -67,6 +67,10 @@ class Settings(BaseSettings):
     CALL_SCREENING: bool = True
     SCREENING_OWNER_EMAIL: str = ""
     MAX_SCREEN_TURNS: int = 4
+    # Morning briefing call (opt-in per user): the default time in TIMEZONE, and how
+    # late a briefing may still go out if the worker was down at that time.
+    BRIEFING_DEFAULT_TIME: str = "08:00"
+    BRIEFING_GRACE_MINUTES: int = 60
 
     # ElevenLabs
     ELEVENLABS_API_KEY:  str = ""

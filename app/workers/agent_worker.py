@@ -6,6 +6,7 @@ from app.core.config import settings
 from app.core.logging import setup_logging
 from app.database import init_db
 from app.services.bookings import schedule_repeats
+from app.services.briefing import run_due as run_due_briefings
 from app.services.task_runner import run_task
 
 setup_logging()
@@ -24,13 +25,21 @@ async def repeat_bookings(ctx: dict) -> int:
     return len(task_ids)
 
 
+async def morning_briefings(ctx: dict) -> int:
+    """Every minute: phone anyone whose briefing time has come (opt-in, off by default)."""
+    return len(await run_due_briefings())
+
+
 async def startup(ctx: dict) -> None:
     await init_db()
 
 
 class WorkerSettings:
     functions = [run_agent_task]
-    cron_jobs = [cron(repeat_bookings, hour={14}, minute={0}, run_at_startup=True)]  # 14:00 UTC ≈ 9am Toronto
+    cron_jobs = [
+        cron(repeat_bookings, hour={14}, minute={0}, run_at_startup=True),  # 14:00 UTC ≈ 9am Toronto
+        cron(morning_briefings),  # each minute; times are checked in settings.TIMEZONE
+    ]
     on_startup = startup
     redis_settings = RedisSettings.from_dsn(settings.REDIS_URL)
     max_jobs = 10
