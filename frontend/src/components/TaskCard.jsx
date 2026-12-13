@@ -7,7 +7,7 @@ import StepRow from './StepRow'
 
 const WORKING = { queued: 'Queued…', planning: 'Planning your request…', executing: 'Working on it…' }
 
-export default function TaskCard({ task, onDelete, onOpenVoice, onDecided }) {
+export default function TaskCard({ task, onDelete, onOpenVoice, onDecided, onTaskStarted }) {
   const working = WORKING[task.status]
   const approval = task.status === 'awaiting_approval' && task.steps?.find((s) => s.status === 'awaiting_approval')
   const onCall = !working && waitingOnCall(task)
@@ -67,7 +67,8 @@ export default function TaskCard({ task, onDelete, onOpenVoice, onDecided }) {
       {task.steps?.length > 0 && (
         <ol className="mt-5 space-y-2" aria-label="Steps">
           {task.steps.map((step, i) => (
-            <StepRow key={`${task.task_id}-${i}`} step={step} index={i} onOpenVoice={onOpenVoice} />
+            <StepRow key={`${task.task_id}-${i}`} step={step} index={i} taskId={task.task_id}
+              onOpenVoice={onOpenVoice} onTaskStarted={onTaskStarted} />
           ))}
         </ol>
       )}

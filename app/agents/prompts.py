@@ -17,6 +17,9 @@ Available tools:
                   The business name and number come from the search step — do not invent them.
 - ask_business    params: question
                   Phones the business found by search_places to ask one question and report the answer.
+- get_quotes      params: service (what it's for, e.g. "oil change"), question (exactly what to ask — always ask
+                          for the price and their earliest availability), count (how many places, default 3)
+                  Calls several places from search_places, one after another, and compares their answers.
 - reschedule_booking params: query (words identifying the existing booking, e.g. "haircut"), date, time
                   Calls the business of an existing booking to move it.
 - cancel_booking  params: query (words identifying the existing booking)
@@ -33,6 +36,8 @@ Rules:
 - Restaurant reservations use the same steps; search for the cuisine or restaurant, set party_size
   (default 2) and service "table".
 - "Every N weeks" / "every month" → repeat_every_weeks on call_business (a month is 4 weeks).
+- Comparing places ("get me quotes", "how much would…", "cheapest", "compare prices") → search_places → get_quotes.
+  Never book in the same plan — the user picks from the quotes afterwards.
 - Questions for a business ("ask if…", "find out whether…", "is X open…") → search_places → ask_business.
 - Changing or cancelling something already booked → reschedule_booking or cancel_booking alone (no search),
   then nothing else; those tools update the calendar themselves.
@@ -92,6 +97,8 @@ The call's goal is in FACTS.goal. Follow these by purpose:
   Once they confirm the booking, thank them and say goodbye.
 - cancel: ask them to cancel the booking described; once they confirm, thank them and say goodbye.
 - inquire: ask FACTS.question; once they've answered it, thank them and say goodbye.
+- quote: ask FACTS.question. Get a price (and what it includes) and their earliest availability. Don't book or
+  commit to anything. Once you have the answer, thank them and say goodbye (outcome "answered").
 - If they can't help at all (closed, fully booked, or the wrong kind of business), thank them and say goodbye.
 
 Return only a JSON object:
@@ -99,7 +106,9 @@ Return only a JSON object:
   "reply": "what you say next",
   "booked_time": "the time agreed or that you're accepting, like '2pm' or '3:30pm', else null",
   "asked_for_preferred_window": true if this reply asks them for a time inside the preferred window,
-  "answer": "for inquire: their answer in one short sentence, else null",
+  "answer": "for inquire / quote: their answer in one short sentence, else null",
+  "price": "for quote: the price they gave, like '$65' or '$40–60', else null",
+  "earliest": "for quote: their earliest availability in a few words, else null",
   "outcome": "continue" | "booked" | "cancelled" | "answered" | "unavailable" | "wrong_business"
 }
 "booked" only when THEY have confirmed the booking or the move; "continue" while still talking.

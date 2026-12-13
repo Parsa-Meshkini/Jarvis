@@ -13,13 +13,13 @@ from app.core.config import settings
 from app.core.public_url import get_public_url
 from app.database import AsyncSessionLocal
 from app.models import User
-from app.services import bookings, voice_calls
+from app.services import bookings, voice_calls, voices
 from app.tools.timeparse import friendly_time, parse_date
 
 logger = logging.getLogger(__name__)
 
 RESERVATION_WORDS = {"table", "reservation", "dinner", "lunch", "brunch", "breakfast"}
-CALL_TOOLS = ("call_business", "ask_business", "reschedule_booking", "cancel_booking")
+CALL_TOOLS = ("call_business", "ask_business", "get_quotes", "reschedule_booking", "cancel_booking")
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -57,6 +57,11 @@ def _int(value) -> int | None:
         return None
 
 
+def article(noun: str) -> str:
+    """'oil change' → 'an oil change', 'haircut' → 'a haircut'."""
+    return f"{'an' if noun[:1].lower() in 'aeiou' else 'a'} {noun}"
+
+
 def spoken_day(value: str | None) -> str:
     try:
         day = parse_date(value)
@@ -71,6 +76,33 @@ async def prepare(tool: str, params: dict) -> dict:
     """The call record fields for a tool invocation, or {"status": "error"/"skipped", ...}."""
     user_id = params.get("user_id")
     common = {"user_id": user_id, "task_id": params.get("task_id"), "step_position": params.get("step_position")}
+
+    if tool == "get_quotes":
+        found = [{"name": params.get("business_name"), "phone_number": params.get("phone_number"),
+                  "address": params.get("address")}] + list(params.get("alternatives") or [])
+        reachable = [p for p in found if p.get("name") and (p.get("phone_number") or settings.TEST_BUSINESS_PHONE)]
+        count = max(1, min(_int(params.get("count")) or 3, 5))
+        # Branches of one chain usually quote the same price — compare different businesses first.
+        seen, distinct, repeats = set(), [], []
+        for place in reachable:
+            key = place["name"].lower().strip()
+            (repeats if key in seen else distinct).append(place)
+            seen.add(key)
+        # A second branch of a chain adds nothing once there are two different businesses to compare.
+        places = (distinct if len(distinct) >= 2 else distinct + repeats)[:count]
+        question = (params.get("question") or "").strip()
+        if not places:
+            return {"status": "skipped", "message": "No places with a phone number to call"}
+        if not question:
+            return {"status": "error", "message": "No question to ask"}
+        first = places[0]
+        return {
+            **common, "purpose": "quote", "question": question,
+            "service": params.get("service") or "quote",
+            "business_name": first["name"], "business_phone": first.get("phone_number"), "address": first.get("address"),
+            "date": params.get("date"), "time": friendly_time(params.get("time")),
+            "quote_queue": places[1:], "quotes": [], "quote_total": len(places), "alternatives": [],
+        }
 
     if tool in ("call_business", "ask_business"):
         business = params.get("business_name") or params.get("name")
@@ -139,6 +171,10 @@ def describe(call: dict) -> str:
     purpose = call["purpose"]
     if purpose == "inquire":
         return f"Call {business} and ask: “{call['question']}”"
+    if purpose == "quote":
+        names = [business] + [q["name"] for q in call.get("quote_queue", [])]
+        listed = ", ".join(names[:-1]) + f" and {names[-1]}" if len(names) > 1 else names[0]
+        return f"Call {listed} one after another and ask: “{call['question']}”"
     if purpose == "cancel":
         return f"Call {business} to cancel your {call['service']} on {spoken_day(call['original_date'])} at {call['original_time']}"
     if purpose == "reschedule":
@@ -146,7 +182,7 @@ def describe(call: dict) -> str:
                 f"to {day}, {call['time']}")
     if call.get("kind") == "reservation":
         return f"Call {business} to reserve a table for {call.get('party_size') or 2} on {day}, {call['time']}"
-    return f"Call {business} to book a {call['service']} on {day}, {call['time']}"
+    return f"Call {business} to book {article(call['service'])} on {day}, {call['time']}"
 
 
 async def preview(tool: str, params: dict) -> dict:
@@ -181,7 +217,8 @@ async def place_call(**fields) -> dict:
                 "message": "No public URL for Twilio webhooks — set PUBLIC_URL or run ngrok"}
 
     call = await voice_calls.create_call(**fields, to_number=to_number,
-                                         client_name=await _client_name(fields.get("user_id")))
+                                         client_name=await _client_name(fields.get("user_id")),
+                                         voice=await voices.voice_for(fields.get("user_id")))
     cid = call["call_id"]
 
     from twilio.rest import Client
@@ -213,6 +250,12 @@ async def place_call(**fields) -> dict:
 async def _simulate(call: dict) -> dict:
     business, purpose = call["business_name"], call["purpose"]
     base = {"simulated": True, "business": business}
+    if purpose == "quote":
+        names = [business] + [q["name"] for q in call.get("quote_queue", [])]
+        quotes = [{"business": n, "price": f"${55 + 10 * i}", "earliest": "tomorrow morning", "status": "quoted",
+                   "answer": "(simulated quote)"} for i, n in enumerate(names)]
+        return {**base, "status": "quoted", "quotes": quotes,
+                "message": f"Simulated quotes from {len(quotes)} places — set Twilio keys to really call"}
     if purpose == "inquire":
         return {**base, "status": "answered", "answer": "(simulated) Yes, they can help with that.",
                 "message": f"Simulated call — set Twilio keys to really ask {business}"}
@@ -238,6 +281,10 @@ async def _run(tool: str, params: dict) -> dict:
 
 async def call_business(params: dict) -> dict:
     return await _run("call_business", params)
+
+
+async def get_quotes(params: dict) -> dict:
+    return await _run("get_quotes", params)
 
 
 async def ask_business(params: dict) -> dict:

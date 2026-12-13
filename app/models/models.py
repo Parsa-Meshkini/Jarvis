@@ -156,6 +156,7 @@ class User(Base):
     # NULL for accounts that only sign in with Google.
     password:   Mapped[str | None] = mapped_column(String(255), nullable=True)
     google_refresh_token: Mapped[str | None] = mapped_column(Text, nullable=True)
+    voice_id:   Mapped[str | None] = mapped_column(String(64), nullable=True)  # Jarvis's voice on calls
     created_at: Mapped[datetime]   = mapped_column(DateTime, default=utcnow)
 
     def public(self) -> dict[str, Any]:
@@ -164,4 +165,5 @@ class User(Base):
             "name": self.name,
             "email": self.email,
             "google_connected": bool(self.google_refresh_token),
+            "voice_id": self.voice_id,
         }

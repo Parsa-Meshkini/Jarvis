@@ -15,6 +15,7 @@ import TaskCard from '../components/TaskCard'
 import TaskHistory from '../components/TaskHistory'
 import UpcomingPanel from '../components/UpcomingPanel'
 import VoicePanel from '../components/VoicePanel'
+import VoicePicker from '../components/VoicePicker'
 import { enableNotifications, notificationsOn, notificationsSupported, notify } from '../lib/notify'
 import useAuthStore from '../store/authStore'
 
@@ -64,7 +65,7 @@ function EmptyState({ name, onTry }) {
   const examples = [
     ['Book', 'Book me a haircut tomorrow afternoon'],
     ['Reserve', 'Table for 4 Friday at 7pm, somewhere Italian'],
-    ['Ask', 'Call the pharmacy and ask if they’re open Sunday'],
+    ['Compare', 'Get me quotes for an oil change nearby'],
     ['Change', 'Move my haircut to next Saturday morning'],
   ]
   return (
@@ -268,14 +269,14 @@ export default function Dashboard() {
 
                 {active
                   ? <TaskCard task={active} onDelete={remove} onOpenVoice={() => go('calls')}
-                      onDecided={() => follow(active.task_id)} />
+                      onDecided={() => follow(active.task_id)} onTaskStarted={(id) => { open(id); loadTasks() }} />
                   : <EmptyState name={firstName} onTry={run} />}
               </>
             ) : (
               <>
                 <h1 className="font-display text-2xl font-bold text-ink-100 sm:text-3xl">{TITLES[section]}</h1>
                 {section === 'upcoming' && <UpcomingPanel onTaskStarted={(id) => { open(id); loadTasks() }} />}
-                {section === 'calls' && <VoicePanel />}
+                {section === 'calls' && <><VoicePicker /><VoicePanel /></>}
                 {section === 'memory' && <MemoryPanel />}
               </>
             )}

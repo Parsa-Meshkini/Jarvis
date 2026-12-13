@@ -13,7 +13,7 @@ from app.core.config import settings
 from app.database import get_db
 from app.models import Task, TaskStatus
 from app.services.auth_service import get_current_user
-from app.services import bookings
+from app.services import bookings, voices
 from app.services.task_runner import approve_task, decline_task, run_task
 
 logger = logging.getLogger(__name__)
@@ -117,6 +117,43 @@ async def decline(task_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: 
     return {"task_id": str(task_id), "status": "declined"}
 
 
+class BookQuoteRequest(BaseModel):
+    date: str = Field(min_length=1, max_length=40)
+    time: str = Field(min_length=1, max_length=40)
+
+
+@router.post("/tasks/{task_id}/quotes/{index}/book", status_code=202, tags=["tasks"])
+async def book_from_quote(task_id: uuid.UUID, index: int, body: BookQuoteRequest, request: Request,
+                          background: BackgroundTasks, db: AsyncSession = Depends(get_db),
+                          user: dict = Depends(get_current_user)):
+    """Book with one of the places Jarvis got a quote from."""
+    task = await _owned_task(task_id, user["sub"], db)
+    step = next((s for s in task.steps if s.step_name == "get_quotes"), None)
+    output = step.to_dict()["output"] if step else {}
+    quotes = output.get("quotes") if isinstance(output, dict) else None
+    if not quotes or not 0 <= index < len(quotes) or quotes[index].get("status") != "quoted":
+        raise HTTPException(status_code=404, detail="Quote not found")
+    quote = quotes[index]
+    quote_step = next((s for s in (task.plan or {}).get("steps", []) if s.get("tool") == "get_quotes"), {})
+    service = quote_step.get("params", {}).get("service") or "appointment"
+    booking = Task(
+        user_id=user["sub"], status=TaskStatus.QUEUED.value,
+        user_request=f"Book {service} with {quote['business']}",
+        plan={"goal": f"Book {service} with {quote['business']} ({quote.get('price') or 'quoted'})", "steps": [
+            {"tool": "check_calendar", "reason": "Make sure you're free", "params": {"date": body.date, "time_range": body.time}},
+            {"tool": "call_business", "reason": "Book at the quoted price", "params": {
+                "business_name": quote["business"], "phone_number": quote.get("phone_number"),
+                "address": quote.get("address"), "service": service, "date": body.date, "time": body.time,
+                "notes": f"They quoted {quote['price']} earlier." if quote.get("price") else None}},
+            {"tool": "add_to_calendar", "reason": "Save it", "params": {}},
+        ]},
+    )
+    db.add(booking)
+    await db.commit()
+    await _queue(request, background, str(booking.id))
+    return {"task_id": str(booking.id), "status": TaskStatus.QUEUED.value}
+
+
 # ── Bookings ──────────────────────────────────────────────────────────────────
 
 class RescheduleRequest(BaseModel):
@@ -199,6 +236,25 @@ async def delete_memory(key: str, user: dict = Depends(get_current_user)):
     if not await delete_preference(user["sub"], key):
         raise HTTPException(status_code=404, detail="No preference with that key")
     return {"status": "deleted", "key": key}
+
+
+# ── Voice ─────────────────────────────────────────────────────────────────────
+
+class VoiceRequest(BaseModel):
+    voice_id: str = Field(min_length=1, max_length=64)
+
+
+@router.get("/voices", tags=["voice"])
+async def list_voices(user: dict = Depends(get_current_user)):
+    return {"voices": await voices.list_voices(), "selected": await voices.voice_for(user["sub"]),
+            "usage": await voices.usage()}
+
+
+@router.put("/voices/selected", tags=["voice"])
+async def choose_voice(body: VoiceRequest, user: dict = Depends(get_current_user)):
+    if not await voices.set_voice(user["sub"], body.voice_id):
+        raise HTTPException(status_code=422, detail="That voice isn't available")
+    return {"selected": body.voice_id}
 
 
 # ── Integrations ──────────────────────────────────────────────────────────────

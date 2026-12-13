@@ -489,3 +489,104 @@ async def test_takes_the_offered_time_instead_of_giving_up(signed, extractor, ou
     extractor.append(turn("Perfect, thanks so much!", "booked"))
     await say(signed, cid, "Okay, you're booked for 6.")
     assert outcomes[0]["status"] == "booked" and "outside your preferred afternoon" in outcomes[0]["message"]
+
+
+# ── Quotes and voices ─────────────────────────────────────────────────────────
+
+QUOTE_PLAN = {"goal": "Compare oil change prices", "steps": [
+    {"tool": "search_places", "params": {"query": "oil change"}},
+    {"tool": "get_quotes", "params": {"service": "oil change", "count": 3,
+                                      "question": "how much is a synthetic oil change, and when's your next opening?"}},
+]}
+
+
+async def test_quotes_call_each_place_then_compare(client, signed, extractor, twilio_calls, monkeypatch):
+    import app.tools.search_tool as search_tool
+
+    async def plan(system, user, **_):
+        return QUOTE_PLAN
+    monkeypatch.setattr(planner, "complete_json", plan)
+
+    async def three_places(params):
+        results = [{"name": n, "phone_number": f"+1416555010{i}", "address": f"{i} King St"}
+                   for i, n in enumerate(["Speedy Lube", "Tire Town", "Quick Fix"])]
+        return {"status": "success", "results": results, "top_pick": results[0]}
+    monkeypatch.setitem(__import__("app.agents.executor", fromlist=["TOOLS"]).TOOLS, "search_places", three_places)
+
+    _, headers = await make_user(client)
+    task_id = (await client.post("/command", json={"user_input": "oil change quotes"}, headers=headers)).json()["task_id"]
+    task = (await client.get(f"/tasks/{task_id}", headers=headers)).json()
+    card = task["steps"][1]["output"]
+    assert task["status"] == "awaiting_approval"
+    assert card["message"] == ("Call Speedy Lube, Tire Town and Quick Fix one after another and ask: "
+                               "“how much is a synthetic oil change, and when's your next opening?”")
+
+    await client.post(f"/tasks/{task_id}/approve", headers=headers)
+    answers = [("$89, and tomorrow at 9", "$89", "tomorrow 9am"), None, ("It's $65, we can do today", "$65", "today")]
+    for i, answer in enumerate(answers):
+        cid = twilio_calls.placed[i]["url"].split("cid=")[1]
+        opening = await signed(f"/voice/outbound?cid={cid}", {"CallSid": f"CA{i}"})
+        assert "quick question — how much is a synthetic oil change" in opening.text
+        if answer is None:  # this place doesn't pick up; Jarvis moves on
+            await signed(f"/voice/status-callback?cid={cid}", {"CallStatus": "no-answer"})
+            continue
+        extractor.append(turn("Perfect, thanks so much!", "answered", answer=answer[0], price=answer[1], earliest=answer[2]))
+        await say(signed, cid, answer[0])
+
+    assert len(twilio_calls.placed) == 3
+    task = (await client.get(f"/tasks/{task_id}", headers=headers)).json()
+    out = task["steps"][1]["output"]
+    assert task["status"] == "completed" and out["status"] == "quoted"
+    assert [(q["business"], q["status"], q.get("price")) for q in out["quotes"]] == [
+        ("Speedy Lube", "quoted", "$89"), ("Tire Town", "no_quote", None), ("Quick Fix", "quoted", "$65")]
+    assert out["message"] == "Got 2 quotes — cheapest: Quick Fix ($65)"
+
+    # Book with the cheapest: a normal booking that still asks for approval.
+    res = await client.post(f"/tasks/{task_id}/quotes/2/book", json={"date": "2026-12-15", "time": "10am"}, headers=headers)
+    booking = (await client.get(f"/tasks/{res.json()['task_id']}", headers=headers)).json()
+    assert booking["status"] == "awaiting_approval"
+    assert booking["steps"][1]["output"]["message"] == "Call Quick Fix to book an oil change on Tue Dec 15, 10am"
+    assert (await client.post(f"/tasks/{task_id}/quotes/1/book", json={"date": "x", "time": "y"},
+                              headers=headers)).status_code == 404
+
+
+def test_price_value():
+    assert call_flow.price_value("$65") == 65
+    assert call_flow.price_value("$40–60") == 40
+    assert call_flow.price_value("about 1,200 dollars") == 1200
+    assert call_flow.price_value("depends") is None
+
+
+async def test_choosing_a_voice(client, monkeypatch):
+    from app.services import voices
+    available = [{"voice_id": "v-sarah", "name": "Sarah"}, {"voice_id": "v-eric", "name": "Eric"}]
+
+    async def fake_list():
+        return available
+
+    async def fake_usage():
+        return {"plan": "free", "used": 530, "limit": 10000}
+    monkeypatch.setattr(voices, "list_voices", fake_list)
+    monkeypatch.setattr(voices, "usage", fake_usage)
+
+    user, headers = await make_user(client)
+    data = (await client.get("/voices", headers=headers)).json()
+    assert data["voices"] == available and data["usage"]["limit"] == 10000
+    assert (await client.put("/voices/selected", json={"voice_id": "nope"}, headers=headers)).status_code == 422
+    assert (await client.put("/voices/selected", json={"voice_id": "v-sarah"}, headers=headers)).status_code == 200
+    assert await voices.voice_for(user["id"]) == "v-sarah"
+    assert (await client.get("/auth/me", headers=headers)).json()["voice_id"] == "v-sarah"
+
+
+async def test_calls_speak_in_the_chosen_voice(client, signed, monkeypatch):
+    import app.api.voice as voice_api
+    spoken = []
+
+    async def fake_eleven(text, public_url, voice_id):
+        spoken.append(voice_id)
+        return None
+    monkeypatch.setattr(voice_api, "_elevenlabs_url", fake_eleven)
+    call = await voice_calls.create_call(purpose="book", business_name="X", service="haircut", voice="v-sarah",
+                                         date="2026-12-15", time="afternoon", status="calling")
+    await signed(f"/voice/outbound?cid={call['call_id']}", {"CallSid": "C"})
+    assert spoken == ["v-sarah"]

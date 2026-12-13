@@ -75,7 +75,8 @@ def fits_window(offered: str, wanted: str) -> bool:
 def _what(call: dict) -> str:
     if call.get("kind") == "reservation":
         return f"a table for {call.get('party_size') or 2}"
-    return f"a {call.get('service') or 'appointment'}"
+    from app.tools.calling import article
+    return article(call.get("service") or "appointment")
 
 
 def opening(call: dict) -> str:
@@ -83,8 +84,11 @@ def opening(call: dict) -> str:
     hello = f"Hi there! I'm Jarvis, an AI assistant calling for my client{', ' + client if client else ''}."
     day = spoken_date(call.get("date"))
     purpose = call.get("purpose", "book")
-    if purpose == "inquire":
-        return f"{hello} I just had a quick question — {call['question']}"
+    if purpose in ("inquire", "quote"):
+        question = call["question"].strip()
+        if question[:1].isupper() and not question.startswith(("I ", "I'")):
+            question = question[0].lower() + question[1:]
+        return f"{hello} I just had a quick question — {question}"
     if purpose == "cancel":
         return (f"{hello} I'm calling to cancel {_what(call)} that's booked for "
                 f"{spoken_date(call.get('original_date'))} at {call.get('original_time')}.")
@@ -103,6 +107,7 @@ GOALS = {
     "reschedule": "Move the existing {what} from {original} to {day}, {when}.",
     "cancel": "Cancel the existing {what} booked for {original}.",
     "inquire": "Ask: {question}",
+    "quote": "Get a quote — ask: {question}",
 }
 
 
@@ -211,8 +216,10 @@ async def respond(call: dict, heard: str) -> tuple[str, dict, str | None]:
 
     if purpose == "cancel" and outcome == "cancelled":
         return reply, patch, "cancelled"
-    if purpose == "inquire" and outcome == "answered" and out.get("answer"):
-        return reply, {**patch, "answer": _clean(out["answer"])}, "answered"
+    if purpose in ("inquire", "quote") and outcome == "answered" and out.get("answer"):
+        details = {"answer": _clean(out["answer"]), "price": _clean(out.get("price") or "") or None,
+                   "earliest": _clean(out.get("earliest") or "") or None}
+        return reply, {**patch, **details}, "answered"
     return reply, patch, None
 
 
@@ -284,6 +291,55 @@ async def _booked(call: dict) -> None:
     }, calendar_output=calendar)
 
 
+def price_value(price: str | None) -> float | None:
+    """'$65', '$40–60', 'about 55 dollars' → the lowest number, for comparing quotes."""
+    numbers = [float(n.replace(",", "")) for n in re.findall(r"\d[\d,]*(?:\.\d+)?", price or "")]
+    return min(numbers) if numbers else None
+
+
+def _quotes_summary(quotes: list[dict]) -> str:
+    got = [q for q in quotes if q.get("status") == "quoted"]
+    if not got:
+        return "Nobody gave a quote"
+    priced = [q for q in got if price_value(q.get("price")) is not None]
+    best = min(priced, key=lambda q: price_value(q["price"])) if priced else None
+    text = f"Got {len(got)} quote{'s' if len(got) != 1 else ''}"
+    return f"{text} — cheapest: {best['business']} ({best['price']})" if best else text
+
+
+async def _next_quote(call: dict, final_status: str, reason: str) -> None:
+    """Record this place's answer, then call the next one (or wrap up)."""
+    from app.tools.calling import place_call
+
+    entry = {"business": call["business_name"], "phone_number": call.get("business_phone"),
+             "address": call.get("address")}
+    if final_status == "answered":
+        entry.update(status="quoted", price=call.get("price"), earliest=call.get("earliest"), answer=call.get("answer"))
+    else:
+        entry.update(status="no_quote", answer=reason)
+    quotes = [*(call.get("quotes") or []), entry]
+    queue = list(call.get("quote_queue") or [])
+
+    while queue:
+        nxt = queue.pop(0)
+        result = await place_call(
+            **{k: call.get(k) for k in ("user_id", "task_id", "step_position", "purpose", "service", "question",
+                                        "date", "time", "quote_total")},
+            business_name=nxt["name"], business_phone=nxt.get("phone_number"), address=nxt.get("address"),
+            quote_queue=queue, quotes=quotes, alternatives=[],
+        )
+        if result.get("status") == "calling":
+            await note_call_progress(call.get("task_id"), call.get("step_position"), status="calling",
+                                     call_id=result["call_id"], quotes=quotes,
+                                     message=f"Got {len(quotes)} of {call.get('quote_total')} — now calling {nxt['name']}")
+            return
+        quotes.append({"business": nxt["name"], "status": "no_quote", "answer": result.get("message")})
+
+    await finish_call(call.get("task_id"), call.get("step_position"), outcome={
+        "status": "quoted" if any(q["status"] == "quoted" for q in quotes) else "failed",
+        "quotes": quotes, "message": _quotes_summary(quotes)})
+
+
 async def finish(call: dict, final_status: str) -> None:
     """Everything that happens once a call is over. Runs in the background."""
     call = await voice_calls.get_call(call["call_id"]) or call
@@ -293,6 +349,9 @@ async def finish(call: dict, final_status: str) -> None:
     await _summarise(call)
     purpose = call.get("purpose", "book")
     try:
+        if purpose == "quote" and final_status == "answered":
+            await _next_quote(call, final_status, "")
+            return
         if final_status == "booked":
             await _booked(call)
             return
@@ -320,6 +379,9 @@ async def finish(call: dict, final_status: str) -> None:
                 final_status, f"The call with {call['business_name']} ended without a result")
             if final_status in RETRYABLE and await _try_next_business(call, reason):
                 return
+        if purpose == "quote":  # one place not answering shouldn't stop the comparison
+            await _next_quote(call, final_status, reason)
+            return
         await finish_call(call.get("task_id"), call.get("step_position"),
                           outcome={"status": "not_booked" if purpose != "inquire" else "failed", "message": reason})
     except Exception:

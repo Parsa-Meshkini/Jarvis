@@ -53,6 +53,12 @@ export const deleteMemory = (key) => data(api.delete(`/memory/${encodeURICompone
 export const approveTask = (taskId) => data(api.post(`/tasks/${taskId}/approve`))
 export const declineTask = (taskId) => data(api.post(`/tasks/${taskId}/decline`))
 
+export const bookQuote = (taskId, index, date, time) =>
+  data(api.post(`/tasks/${taskId}/quotes/${index}/book`, { date, time }))
+
+export const fetchVoices = () => data(api.get('/voices'))
+export const chooseVoice = (voiceId) => data(api.put('/voices/selected', { voice_id: voiceId }))
+
 export const fetchBookings = () => data(api.get('/bookings'))
 export const cancelBooking = (bookingId) => data(api.post(`/bookings/${bookingId}/cancel`))
 export const rescheduleBooking = (bookingId, date, time) =>

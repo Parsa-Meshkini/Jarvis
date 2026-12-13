@@ -246,3 +246,16 @@ def test_planner_prompt_lists_real_dates(monkeypatch):
     prompt = planner._system_prompt()
     assert "- Friday Dec 18: 2026-12-18" in prompt
     assert "- Sunday Dec 13: 2026-12-13 (tomorrow)" in prompt
+
+
+async def test_quotes_prefer_different_businesses(monkeypatch):
+    monkeypatch.setattr(settings, "TEST_BUSINESS_PHONE", "+15559998888")
+    from app.tools.calling import describe, prepare
+    chain = lambda i: {"name": "Great Canadian Oil Change", "phone_number": f"+1613555000{i}"}  # noqa: E731
+    call = await prepare("get_quotes", {
+        "business_name": "Great Canadian Oil Change", "phone_number": "+16135550000", "question": "How much?",
+        "alternatives": [chain(1), chain(2), {"name": "Mr. Lube", "phone_number": "+16135550003"},
+                         {"name": "Jiffy", "phone_number": "+16135550004"}]})
+    names = [call["business_name"]] + [q["name"] for q in call["quote_queue"]]
+    assert names == ["Great Canadian Oil Change", "Mr. Lube", "Jiffy"]
+    assert describe(call) == "Call Great Canadian Oil Change, Mr. Lube and Jiffy one after another and ask: “How much?”"

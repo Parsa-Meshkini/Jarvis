@@ -9,7 +9,9 @@ from typing import Any
 
 from app.core.config import settings
 from app.tools.calendar_tool import add_to_calendar, check_calendar
-from app.tools.calling import CALL_TOOLS, ask_business, call_business, cancel_booking, preview, reschedule_booking
+from app.tools.calling import (
+    CALL_TOOLS, ask_business, call_business, cancel_booking, get_quotes, preview, reschedule_booking,
+)
 from app.tools.search_tool import search_places
 
 logger = logging.getLogger(__name__)
@@ -19,6 +21,7 @@ TOOLS: dict[str, Callable[[dict], Awaitable[dict]]] = {
     "check_calendar":     check_calendar,
     "call_business":      call_business,
     "ask_business":       ask_business,
+    "get_quotes":         get_quotes,
     "reschedule_booking": reschedule_booking,
     "cancel_booking":     cancel_booking,
     "add_to_calendar":    add_to_calendar,
@@ -55,7 +58,7 @@ def _needs_approval(tool: str) -> bool:
 
 def _gate(tool: str, facts: dict) -> dict | None:
     """Returns an output that replaces running `tool`, when earlier steps make it pointless."""
-    if tool in ("call_business", "ask_business") and facts.get("searched") and not facts.get("business_name"):
+    if tool in ("call_business", "ask_business", "get_quotes") and facts.get("searched") and not facts.get("business_name"):
         return {"status": "skipped", "message": "No business was found to call"}
     if tool == "add_to_calendar" and "call_status" in facts:
         if facts["call_status"] == "calling":
@@ -101,7 +104,7 @@ def summarize(results: list[dict]) -> str:
             parts.append("You're free" if out.get("available") else "You have a conflict")
         elif tool == "ask_business" and out.get("answer"):
             parts.append(f"{out.get('business')}: “{out['answer']}”")
-        elif tool in ("call_business", "reschedule_booking", "cancel_booking", "ask_business"):
+        elif tool in ("call_business", "reschedule_booking", "cancel_booking", "ask_business", "get_quotes"):
             parts.append(out.get("message") or "")
         elif tool == "add_to_calendar":
             parts.append("Added to calendar" if status == "completed" else out.get("message", ""))

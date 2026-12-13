@@ -21,7 +21,7 @@ from app.agents.memory import build_user_context, find_user_by_phone
 from app.agents.prompts import INBOUND_PROMPT
 from app.core.config import settings
 from app.core.public_url import get_public_url
-from app.services import call_flow, voice_calls
+from app.services import call_flow, voice_calls, voices
 from app.services.auth_service import get_current_user
 from app.services.llm_service import LLMError, complete_chat
 
@@ -65,17 +65,17 @@ def _audio_dir() -> Path:
     return path
 
 
-async def _elevenlabs_url(text: str, public_url: str) -> str | None:
+async def _elevenlabs_url(text: str, public_url: str, voice_id: str) -> str | None:
     if not (settings.ELEVENLABS_API_KEY and public_url):
         return None
-    name = hashlib.sha256(f"{settings.ELEVENLABS_VOICE_ID}:{text}".encode()).hexdigest()[:32] + ".mp3"
+    name = hashlib.sha256(f"{voice_id}:{text}".encode()).hexdigest()[:32] + ".mp3"
     path = _audio_dir() / name
     if not path.exists():
         def synthesize() -> None:
             from elevenlabs.client import ElevenLabs
 
             audio = ElevenLabs(api_key=settings.ELEVENLABS_API_KEY).text_to_speech.convert(
-                text=text, voice_id=settings.ELEVENLABS_VOICE_ID, model_id="eleven_flash_v2_5",
+                text=text, voice_id=voice_id, model_id="eleven_flash_v2_5",
             )
             tmp = path.with_suffix(".part")
             with open(tmp, "wb") as f:
@@ -91,14 +91,14 @@ async def _elevenlabs_url(text: str, public_url: str) -> str | None:
     return f"{public_url}/voice/audio/{name}"
 
 
-async def _say(target, text: str, public_url: str) -> None:
-    if audio := await _elevenlabs_url(text, public_url):
+async def _say(target, text: str, public_url: str, voice: str | None = None) -> None:
+    if audio := await _elevenlabs_url(text, public_url, voice or settings.ELEVENLABS_VOICE_ID):
         target.play(audio)
     else:
         target.say(text, voice=POLLY_VOICE)
 
 
-async def _speak_and_listen(text: str, action: str) -> Response:
+async def _speak_and_listen(text: str, action: str, voice: str | None = None) -> Response:
     public_url = await get_public_url()
     twiml = VoiceResponse()
     gather = Gather(
@@ -106,14 +106,14 @@ async def _speak_and_listen(text: str, action: str) -> Response:
         speech_timeout="auto", speech_model="phone_call", language="en-US",
         action_on_empty_result=True,
     )
-    await _say(gather, text, public_url)
+    await _say(gather, text, public_url, voice)
     twiml.append(gather)
     return Response(str(twiml), media_type="application/xml")
 
 
-async def _speak_and_hang_up(text: str) -> Response:
+async def _speak_and_hang_up(text: str, voice: str | None = None) -> Response:
     twiml = VoiceResponse()
-    await _say(twiml, text, await get_public_url())
+    await _say(twiml, text, await get_public_url(), voice)
     twiml.hangup()
     return Response(str(twiml), media_type="application/xml")
 
@@ -136,7 +136,7 @@ async def outbound_answered(cid: str, form: dict = Depends(twilio_form)):
     line = call_flow.opening(call)
     await voice_calls.update_call(cid, status="in-progress", call_sid=form.get("CallSid") or call.get("call_sid"))
     await voice_calls.append_turn(cid, "assistant", line)
-    return await _speak_and_listen(line, f"/voice/booking-respond?cid={cid}")
+    return await _speak_and_listen(line, f"/voice/booking-respond?cid={cid}", call.get("voice"))
 
 
 @router.post("/booking-respond")
@@ -154,8 +154,8 @@ async def booking_respond(cid: str, background: BackgroundTasks, form: dict = De
         if silences >= MAX_SILENCES:
             await voice_calls.update_call(cid, status="no-answer")
             background.add_task(call_flow.finish, call, "no-answer")
-            return await _speak_and_hang_up("I'm having trouble hearing you, so I'll call back later. Goodbye!")
-        return await _speak_and_listen("Sorry, I didn't catch that — could you say it again?", action)
+            return await _speak_and_hang_up("I'm having trouble hearing you, so I'll call back later. Goodbye!", call.get("voice"))
+        return await _speak_and_listen("Sorry, I didn't catch that — could you say it again?", action, call.get("voice"))
 
     call = await voice_calls.append_turn(cid, "user", heard)
     reply, patch, final_status = await call_flow.respond(call, heard)
@@ -167,8 +167,8 @@ async def booking_respond(cid: str, background: BackgroundTasks, form: dict = De
     if final_status:
         call = await voice_calls.update_call(cid, status=final_status)
         background.add_task(call_flow.finish, call, final_status)
-        return await _speak_and_hang_up(reply)
-    return await _speak_and_listen(reply, action)
+        return await _speak_and_hang_up(reply, call.get("voice"))
+    return await _speak_and_listen(reply, action, call.get("voice"))
 
 
 @router.post("/status-callback")
@@ -195,12 +195,12 @@ async def incoming(form: dict = Depends(twilio_form)):
     context = await build_user_context(user_id)
     call = await voice_calls.create_call(
         user_id=user_id, direction="inbound", purpose="chat", status="in-progress",
-        call_sid=form.get("CallSid"), business_name=form.get("From", "Caller"),
+        call_sid=form.get("CallSid"), business_name=form.get("From", "Caller"), voice=await voices.voice_for(user_id),
     )
     greeting = (f"Hi {context['name']}, it's Jarvis. How can I help?" if user_id and context.get("name")
                 else "Hello, this is Jarvis, a personal AI assistant. How can I help you today?")
     await voice_calls.append_turn(call["call_id"], "assistant", greeting)
-    return await _speak_and_listen(greeting, f"/voice/inbound-respond?cid={call['call_id']}")
+    return await _speak_and_listen(greeting, f"/voice/inbound-respond?cid={call['call_id']}", call.get("voice"))
 
 
 @router.post("/inbound-respond")
@@ -216,14 +216,14 @@ async def inbound_respond(cid: str, form: dict = Depends(twilio_form)):
         await voice_calls.update_call(cid, silences=silences)
         if silences >= MAX_SILENCES:
             await voice_calls.update_call(cid, status="ended")
-            return await _speak_and_hang_up("I can't hear you, so I'll let you go. Goodbye!")
-        return await _speak_and_listen("I'm still here — go ahead.", action)
+            return await _speak_and_hang_up("I can't hear you, so I'll let you go. Goodbye!", call.get("voice"))
+        return await _speak_and_listen("I'm still here — go ahead.", action, call.get("voice"))
 
     call = await voice_calls.append_turn(cid, "user", heard)
     if any(word in heard.lower() for word in GOODBYES):
         await voice_calls.update_call(cid, status="ended")
         await voice_calls.append_turn(cid, "assistant", "Talk soon. Goodbye!")
-        return await _speak_and_hang_up("Talk soon. Goodbye!")
+        return await _speak_and_hang_up("Talk soon. Goodbye!", call.get("voice"))
 
     context = await build_user_context(call.get("user_id"))
     about = (f"The caller is {context['name']}, who lives in {context['location']}."
@@ -237,7 +237,7 @@ async def inbound_respond(cid: str, form: dict = Depends(twilio_form)):
 
     await voice_calls.update_call(cid, silences=0)
     await voice_calls.append_turn(cid, "assistant", reply)
-    return await _speak_and_listen(reply, action)
+    return await _speak_and_listen(reply, action, call.get("voice"))
 
 
 # ── Audio + dashboard ─────────────────────────────────────────────────────────

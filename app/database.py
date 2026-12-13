@@ -32,6 +32,7 @@ _SCHEMA_PATCHES = [
     "ALTER TABLE task_steps ADD COLUMN IF NOT EXISTS reason TEXT",
     "ALTER TABLE users ALTER COLUMN password DROP NOT NULL",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS google_refresh_token TEXT",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS voice_id VARCHAR(64)",
 ]
 
 
