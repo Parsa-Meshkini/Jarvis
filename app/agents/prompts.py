@@ -34,6 +34,10 @@ Available tools:
                           business_name and phone_number (only when the user gave the number themselves)
                   Phones a company's support line, gets through the phone menu, waits on hold and calls the
                   user to connect them once a real person answers.
+- lower_my_bill   params: service (e.g. "internet", "phone"), current_bill (only if the user said it, e.g. "$85/month"),
+                          business_name and phone_number (only when the user gave the number themselves)
+                  Phones a provider, gets through the menu and hold, asks what offers would keep the user as a
+                  customer and reports them. Never accepts anything.
 - add_to_calendar params: title, date (YYYY-MM-DD), time (a clock time like "19:00", or a part of day)
                   Adds the booking to the user's calendar.
 - plan_day        params: date (YYYY-MM-DD), location, mode ("drive" | "walk" | "transit" | "bicycle", default "drive"),
@@ -80,6 +84,8 @@ Rules:
   If the user gave a phone number, hold_for_me alone with business_name and phone_number; otherwise
   search_places for the company's customer service first (e.g. "Rogers customer service"), then hold_for_me.
   Never invent a phone number.
+- "Lower my bill", "ask for a better deal", "negotiate my internet / phone bill" → lower_my_bill, found the same way
+  (the user's provider is in USER CONTEXT or the request; if unknown, return no steps and ask in "goal").
 - Search-only requests ("find", "where is", "recommend") need only search_places.
 - Calendar-only requests ("am I free") need only check_calendar.
 - If the user did not give a location, use the location from USER CONTEXT.
