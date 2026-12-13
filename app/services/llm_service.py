@@ -17,7 +17,9 @@ class LLMError(RuntimeError):
 
 @lru_cache(maxsize=1)
 def _client() -> AsyncOpenAI:
-    return AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
+    # The SDK defaults (10 minute timeout, 2 retries) could stall a task for half an
+    # hour, and replies during a live call have to arrive within Twilio's 15 seconds.
+    return AsyncOpenAI(api_key=settings.OPENAI_API_KEY, timeout=settings.OPENAI_TIMEOUT_SECONDS, max_retries=1)
 
 
 async def _chat(messages: list[dict], *, max_tokens: int, temperature: float, json_mode: bool) -> str:

@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     # AI
     OPENAI_API_KEY: str = ""
     OPENAI_MODEL:   str = "gpt-4o-mini"
+    # Seconds to wait for one OpenAI reply (one retry on failure).
+    OPENAI_TIMEOUT_SECONDS: float = 12
 
     # Infrastructure
     DATABASE_URL: str = "postgresql+asyncpg://jarvis:jarvis@localhost:5432/jarvis"
