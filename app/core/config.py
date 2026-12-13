@@ -81,6 +81,8 @@ class Settings(BaseSettings):
     ELEVENLABS_API_KEY:  str = ""
     ELEVENLABS_VOICE_ID: str = "cjVigY5qzO86Huf0OWal"
     AUDIO_DIR:           str = "/tmp/jarvis-audio"
+    # Cached speech nobody has used for this long is deleted (daily, by the worker).
+    AUDIO_KEEP_DAYS:     int = 7
 
     # Public URL Twilio uses to reach the API. Falls back to NGROK_URL, then to
     # asking the local ngrok agent.
