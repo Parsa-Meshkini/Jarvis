@@ -298,3 +298,34 @@ async def test_stock_check_without_twilio_is_clearly_simulated(monkeypatch):
     assert result["message"] == "Simulated stock check of 3 stores, set Twilio keys to really call"
     assert [s["in_stock"] for s in result["stores"]] == [True, None, False]
     assert all(s["notes"].startswith("(simulated)") for s in result["stores"])
+
+
+async def test_daily_call_cap(twilio, monkeypatch):
+    from datetime import datetime, timedelta
+
+    monkeypatch.setattr(settings, "TEST_BUSINESS_PHONE", "+15559998888")
+    monkeypatch.setattr(settings, "MAX_CALLS_PER_DAY", 2)
+    params = {"business_name": "Throne", "service": "haircut", "user_id": "ada"}
+
+    for _ in range(2):
+        assert (await calling.call_business(params))["status"] == "calling"
+    blocked = await calling.call_business(params)
+    assert blocked["status"] == "skipped"
+    assert "Daily limit of 2 calls" in blocked["message"]
+    assert len(twilio.placed) == 2
+
+    # Someone else still has their own allowance.
+    assert (await calling.call_business({**params, "user_id": "grace"}))["status"] == "calling"
+
+    # A new day starts a new count.
+    tomorrow = datetime.now(calling.now().tzinfo) + timedelta(days=1)
+    monkeypatch.setattr(calling, "now", lambda: tomorrow)
+    assert (await calling.call_business(params))["status"] == "calling"
+    assert len(twilio.placed) == 4
+
+
+async def test_daily_call_cap_can_be_turned_off(twilio, monkeypatch):
+    monkeypatch.setattr(settings, "TEST_BUSINESS_PHONE", "+15559998888")
+    monkeypatch.setattr(settings, "MAX_CALLS_PER_DAY", 0)
+    for _ in range(5):
+        assert (await calling.call_business({"business_name": "Throne", "user_id": "ada"}))["status"] == "calling"

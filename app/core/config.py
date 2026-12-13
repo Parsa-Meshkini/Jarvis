@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     # Real businesses are only dialled when this is explicitly enabled.
     ALLOW_REAL_BUSINESS_CALLS: bool = False
     MAX_CALL_TURNS: int = 12
+    # Real calls to businesses one account can place per day (0 = no cap). Each
+    # costs Twilio time, and one request can dial several places.
+    MAX_CALLS_PER_DAY: int = 25
     # How long call records and transcripts stay in the Calls tab.
     CALL_HISTORY_DAYS: int = 30
     # Ask the user before any real call is placed.
