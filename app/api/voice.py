@@ -27,7 +27,7 @@ from app.agents.memory import build_user_context, find_user_by_phone
 from app.agents.prompts import INBOUND_PROMPT
 from app.core.config import settings
 from app.core.public_url import get_public_url
-from app.services import bill_flow, briefing, call_flow, hold_flow, screening, voice_calls, voices
+from app.services import audio_cache, bill_flow, briefing, call_flow, hold_flow, screening, voice_calls, voices
 from app.services.auth_service import get_current_user
 from app.services.llm_service import LLMError, complete_chat
 
@@ -66,9 +66,7 @@ async def twilio_form(request: Request) -> dict[str, str]:
 # ── Speech helpers ────────────────────────────────────────────────────────────
 
 def _audio_dir() -> Path:
-    path = Path(settings.AUDIO_DIR)
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+    return audio_cache.audio_dir()
 
 
 async def _elevenlabs_url(text: str, public_url: str, voice_id: str) -> str | None:
@@ -76,7 +74,9 @@ async def _elevenlabs_url(text: str, public_url: str, voice_id: str) -> str | No
         return None
     name = hashlib.sha256(f"{voice_id}:{text}".encode()).hexdigest()[:32] + ".mp3"
     path = _audio_dir() / name
-    if not path.exists():
+    if path.exists():
+        audio_cache.touch(path)
+    else:
         def synthesize() -> None:
             from elevenlabs.client import ElevenLabs
 
