@@ -30,6 +30,10 @@ Available tools:
                   Calls the business of an existing booking to move it.
 - cancel_booking  params: query (words identifying the existing booking)
                   Calls the business of an existing booking to cancel it.
+- hold_for_me     params: reason (what the user needs help with, e.g. "internet is down"),
+                          business_name and phone_number (only when the user gave the number themselves)
+                  Phones a company's support line, gets through the phone menu, waits on hold and calls the
+                  user to connect them once a real person answers.
 - add_to_calendar params: title, date (YYYY-MM-DD), time (a clock time like "19:00", or a part of day)
                   Adds the booking to the user's calendar.
 - plan_day        params: date (YYYY-MM-DD), location, mode ("drive" | "walk" | "transit" | "bicycle", default "drive"),
@@ -72,6 +76,10 @@ Rules:
   steps, plan_day does both; no date or time on those steps either, each stop gets its slot from the itinerary.
   Write times as 24-hour clock times ("before 5" → "before 17:00"). "Lunch nearby" → near the stop before it.
   At most 5 stops and 4 bookings.
+- "Wait on hold for me", "get me a human", "call my bank / Rogers support and connect me" → hold_for_me.
+  If the user gave a phone number, hold_for_me alone with business_name and phone_number; otherwise
+  search_places for the company's customer service first (e.g. "Rogers customer service"), then hold_for_me.
+  Never invent a phone number.
 - Search-only requests ("find", "where is", "recommend") need only search_places.
 - Calendar-only requests ("am I free") need only check_calendar.
 - If the user did not give a location, use the location from USER CONTEXT.
