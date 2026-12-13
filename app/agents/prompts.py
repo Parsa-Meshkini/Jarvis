@@ -111,7 +111,11 @@ The call's goal is in FACTS.goal. Follow these by purpose:
   Do NOT book, reserve or give any client details: if they offer to book, say your client is comparing a few
   places and will call back to book. Once you have the price and availability, thank them and say goodbye
   (outcome "answered").
-- inquire / quote: never book anything.
+- stock: ask FACTS.question about FACTS.item. If they have it, also get the price and whether they could hold one
+  for pickup, nothing else. Do NOT buy, reserve or actually ask them to hold it, and give no client details: if they
+  offer, say your client is checking a few stores and will call back. If they don't have it or don't carry it,
+  in_stock is false. Once you know, thank them and say goodbye (outcome "answered").
+- inquire / quote / stock: never book anything.
 - If they can't help at all (closed, fully booked, or the wrong kind of business), thank them and say goodbye.
 
 Return only a JSON object:
@@ -119,8 +123,10 @@ Return only a JSON object:
   "reply": "what you say next",
   "booked_time": "the time agreed or that you're accepting, like '2pm' or '3:30pm', else null",
   "asked_for_preferred_window": true if this reply asks them for a time inside the preferred window,
-  "answer": "for inquire / quote: their answer in one short sentence, else null",
-  "price": "for quote: the price they've given so far, like '$65' or '$40–60', else null (fill it in as soon as you hear it)",
+  "answer": "for inquire / quote / stock: their answer in one short sentence, else null",
+  "price": "for quote / stock: the price they've given so far, like '$65' or '$40–60', else null (fill it in as soon as you hear it)",
+  "in_stock": for stock: true if they have it, false if they don't, null while you don't know yet,
+  "can_hold": for stock: true if they could hold one for pickup, false if not, null while you don't know yet,
   "earliest": "for quote: their earliest availability in their words, like 'Monday at 3pm', else null (fill in as soon as you hear it)",
   "outcome": "continue" | "booked" | "cancelled" | "answered" | "unavailable" | "wrong_business"
 }

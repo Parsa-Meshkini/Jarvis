@@ -5,6 +5,8 @@ A call has a purpose:
   reschedule, move an existing booking
   cancel, cancel an existing booking
   inquire, ask one question and report the answer
+  quote, ask several places for a price, one after another
+  stock, ask several stores whether they have an item in stock, one after another
 
 The model writes each reply from the whole conversation so Jarvis sounds like a person
 and can recover when it's misunderstood; it only gets the facts below, and the rules
@@ -84,7 +86,7 @@ def opening(call: dict) -> str:
     hello = f"Hi there! I'm Jarvis, an AI assistant calling for my client{', ' + client if client else ''}."
     day = spoken_date(call.get("date"))
     purpose = call.get("purpose", "book")
-    if purpose in ("inquire", "quote"):
+    if purpose in ("inquire", "quote", "stock"):
         question = call["question"].strip()
         if question[:1].isupper() and not question.startswith(("I ", "I'")):
             question = question[0].lower() + question[1:]
@@ -108,6 +110,7 @@ GOALS = {
     "cancel": "Cancel the existing {what} booked for {original}.",
     "inquire": "Ask: {question}",
     "quote": "Get a quote, ask: {question}",
+    "stock": "Check stock, ask: {question} If they have it, also get the price and whether they could hold one for pickup.",
 }
 
 
@@ -128,6 +131,9 @@ def _facts(call: dict, phone: str) -> dict:
         "date": spoken_date(call.get("date")) if call.get("date") else None,
         "price_so_far": call.get("price"),
         "earliest_so_far": call.get("earliest"),
+        "item": call.get("item"),
+        "in_stock_so_far": call.get("in_stock"),
+        "can_hold_so_far": call.get("can_hold"),
         "preferred_window": _window_text(wanted) if wanted else "any time",
         "notes": call.get("notes"),
         "question": call.get("question"),
@@ -136,6 +142,18 @@ def _facts(call: dict, phone: str) -> dict:
         "already_asked_for_preferred_window": bool(call.get("asked_for_window")),
     }
     return {k: v for k, v in facts.items() if v not in (None, "")}
+
+
+def yes_no(value) -> bool | None:
+    """The model's yes / no answer (true, "yes", "no", null...) as True, False, or None when unknown."""
+    if isinstance(value, bool):
+        return value
+    text = str(value or "").strip().lower()
+    if text in ("yes", "y", "true", "in stock"):
+        return True
+    if text in ("no", "n", "false", "out of stock", "sold out"):
+        return False
+    return None
 
 
 def _name(text: str | None) -> str:
@@ -193,6 +211,8 @@ async def respond(call: dict, heard: str) -> tuple[str, dict, str | None]:
         offered = [*offered, heard_time]
         patch["offered_times"] = offered
 
+    if purpose == "stock":
+        return _stock_turn(call, heard, out, reply, outcome, patch)
     if outcome == "unavailable" and purpose in ("book", "reschedule") and offered and not call.get("booked_time"):
         # The model gave up while the business had actually offered a time: take the closest one.
         best = _closest(offered, call.get("time") or "")
@@ -258,6 +278,32 @@ async def respond(call: dict, heard: str) -> tuple[str, dict, str | None]:
         if purpose in ("book", "reschedule") and (patch.get("booked_time") or call.get("booked_time")):
             return ending, patch, "booked"
         return ending, patch, "ended"
+    return reply, patch, None
+
+
+def _stock_turn(call: dict, heard: str, out: dict, reply: str, outcome: str, patch: dict):
+    """A turn of a stock check: get yes / no, then the price and whether they'd hold one, then hang up."""
+    # Keep what we've learned as soon as we hear it, so nothing is lost if the call ends abruptly.
+    for key in ("answer", "price"):
+        if value := _clean(out.get(key) or ""):
+            patch[key] = value
+    for key in ("in_stock", "can_hold"):
+        if (value := yes_no(out.get(key))) is not None:
+            patch[key] = value
+    in_stock = patch.get("in_stock", call.get("in_stock"))
+    price = patch.get("price") or call.get("price")
+    can_hold = patch.get("can_hold", call.get("can_hold"))
+    if in_stock is False or (in_stock and price and can_hold is not None):
+        # Got what we came for: hang up instead of drifting into buying or reserving.
+        ending = reply if _sounds_like_goodbye(reply) else "Perfect, that's everything I needed, thanks so much! Bye."
+        return ending, patch, "answered"
+    if outcome in ("answered", "unavailable", "wrong_business") and in_stock is not None:
+        return reply, patch, "answered"
+    if outcome in ("unavailable", "wrong_business"):  # closed, or not the kind of store that sells it
+        return reply, patch, "unavailable"
+    if _sounds_like_goodbye(heard) or _sounds_like_goodbye(reply):
+        ending = reply if _sounds_like_goodbye(reply) else "Thanks so much, bye!"
+        return ending, patch, "answered" if in_stock is not None else "ended"
     return reply, patch, None
 
 
@@ -345,37 +391,76 @@ def _quotes_summary(quotes: list[dict]) -> str:
     return f"{text}, cheapest: {best['business']} ({best['price']})" if best else text
 
 
-async def _next_quote(call: dict, final_status: str, reason: str) -> None:
-    """Record this place's answer, then call the next one (or wrap up)."""
-    from app.tools.calling import place_call
+STOCK_ORDER = {True: 0, None: 1, False: 2}
 
+
+def sort_stores(stores: list[dict]) -> list[dict]:
+    """Stores that have it first, then the ones we couldn't find out about, then the ones that don't."""
+    return sorted(stores, key=lambda s: STOCK_ORDER.get(s.get("in_stock"), 1))
+
+
+def stock_summary(stores: list[dict], item: str) -> str:
+    have = [s for s in stores if s.get("in_stock") is True]
+    if not have:
+        if any(s.get("in_stock") is False for s in stores):
+            return f"Nobody had {item} in stock"
+        return f"Couldn't find out who has {item} in stock"
+    named = ", ".join(f"{s['business']} ({s['price']})" if s.get("price") else s["business"] for s in have)
+    return f"In stock at {len(have)} of {len(stores)} stores: {named}"
+
+
+def _result_entry(call: dict, final_status: str, reason: str) -> dict:
+    """This place's row in the quote or stock table."""
     entry = {"business": call["business_name"], "phone_number": call.get("business_phone"),
              "address": call.get("address")}
+    if call.get("purpose") == "stock":
+        if final_status == "answered":
+            return {**entry, "status": "checked", "in_stock": call.get("in_stock"), "price": call.get("price"),
+                    "can_hold": call.get("can_hold"), "notes": call.get("answer")}
+        return {**entry, "status": "no_answer", "in_stock": None, "notes": reason}
     if final_status == "answered":
-        entry.update(status="quoted", price=call.get("price"), earliest=call.get("earliest"), answer=call.get("answer"))
-    else:
-        entry.update(status="no_quote", answer=reason)
-    quotes = [*(call.get("quotes") or []), entry]
+        return {**entry, "status": "quoted", "price": call.get("price"), "earliest": call.get("earliest"),
+                "answer": call.get("answer")}
+    return {**entry, "status": "no_quote", "answer": reason}
+
+
+async def _next_quote(call: dict, final_status: str, reason: str) -> None:
+    """Record this place's answer, then call the next one (or wrap up). Shared by quotes and stock checks."""
+    from app.tools.calling import place_call
+
+    stock = call.get("purpose") == "stock"
+    quotes = [*(call.get("quotes") or []), _result_entry(call, final_status, reason)]
     queue = list(call.get("quote_queue") or [])
 
     while queue:
         nxt = queue.pop(0)
         result = await place_call(
             **{k: call.get(k) for k in ("user_id", "task_id", "step_position", "purpose", "service", "question",
-                                        "date", "time", "quote_total")},
+                                        "item", "date", "time", "quote_total")},
             business_name=nxt["name"], business_phone=nxt.get("phone_number"), address=nxt.get("address"),
             quote_queue=queue, quotes=quotes, alternatives=[],
         )
         if result.get("status") == "calling":
+            done = f"Checked {len(quotes)}" if stock else f"Got {len(quotes)}"
             await note_call_progress(call.get("task_id"), call.get("step_position"), status="calling",
-                                     call_id=result["call_id"], quotes=quotes,
-                                     message=f"Got {len(quotes)} of {call.get('quote_total')}, now calling {nxt['name']}")
+                                     call_id=result["call_id"], **{"stores" if stock else "quotes": quotes},
+                                     message=f"{done} of {call.get('quote_total')}, now calling {nxt['name']}")
             return
-        quotes.append({"business": nxt["name"], "status": "no_quote", "answer": result.get("message")})
+        if stock:
+            quotes.append({"business": nxt["name"], "status": "no_answer", "in_stock": None,
+                           "notes": result.get("message")})
+        else:
+            quotes.append({"business": nxt["name"], "status": "no_quote", "answer": result.get("message")})
 
-    await finish_call(call.get("task_id"), call.get("step_position"), outcome={
-        "status": "quoted" if any(q["status"] == "quoted" for q in quotes) else "failed",
-        "quotes": quotes, "message": _quotes_summary(quotes)})
+    if stock:
+        stores = sort_stores(quotes)
+        outcome = {"status": "checked" if any(s["status"] == "checked" for s in stores) else "failed",
+                   "item": call.get("item"), "stores": stores,
+                   "message": stock_summary(stores, call.get("item") or "it")}
+    else:
+        outcome = {"status": "quoted" if any(q["status"] == "quoted" for q in quotes) else "failed",
+                   "quotes": quotes, "message": _quotes_summary(quotes)}
+    await finish_call(call.get("task_id"), call.get("step_position"), outcome=outcome)
 
 
 async def finish(call: dict, final_status: str) -> None:
@@ -388,6 +473,9 @@ async def finish(call: dict, final_status: str) -> None:
     purpose = call.get("purpose", "book")
     try:
         if purpose == "quote" and (final_status == "answered" or call.get("price") or call.get("answer")):
+            await _next_quote(call, "answered", "")
+            return
+        if purpose == "stock" and (final_status == "answered" or call.get("in_stock") is not None):
             await _next_quote(call, "answered", "")
             return
         if final_status == "booked":
@@ -411,13 +499,14 @@ async def finish(call: dict, final_status: str) -> None:
             reason = ("The call ended before Jarvis could speak, on a Twilio trial account, "
                       "press any key after the trial message")
         else:
-            reason = {"unavailable": f"{call['business_name']} had no availability",
+            no_help = "couldn't help" if purpose == "stock" else "had no availability"
+            reason = {"unavailable": f"{call['business_name']} {no_help}",
                       "no-answer": f"{call['business_name']} didn't answer",
                       "busy": f"{call['business_name']}'s line was busy"}.get(
                 final_status, f"The call with {call['business_name']} ended without a result")
             if final_status in RETRYABLE and await _try_next_business(call, reason):
                 return
-        if purpose == "quote":  # one place not answering shouldn't stop the comparison
+        if purpose in ("quote", "stock"):  # one place not answering shouldn't stop the comparison
             await _next_quote(call, final_status, reason)
             return
         await finish_call(call.get("task_id"), call.get("step_position"),
