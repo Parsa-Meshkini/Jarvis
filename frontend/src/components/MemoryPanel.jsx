@@ -1,6 +1,7 @@
 import { Check, Pencil, Plus, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { deleteMemory, errorMessage, fetchMemory, saveMemory } from '../api'
+import BriefingSettings from './BriefingSettings'
 import { Spinner } from './StatusBadge'
 
 export const FIELDS = [
@@ -90,7 +91,8 @@ export default function MemoryPanel() {
   }
 
   const known = new Set(FIELDS.map((f) => f.key))
-  const custom = Object.entries(prefs).filter(([key]) => !known.has(key))
+  // briefing_* keys are the briefing call's settings, shown in their own card below.
+  const custom = Object.entries(prefs).filter(([key]) => !known.has(key) && !key.startsWith('briefing_'))
 
   const addCustom = async (e) => {
     e.preventDefault()
@@ -131,6 +133,8 @@ export default function MemoryPanel() {
         </div>
         {error && <p className="text-xs text-bad">{error}</p>}
       </form>
+
+      <BriefingSettings phoneVersion={prefs.phone || ''} />
     </div>
   )
 }
