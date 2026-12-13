@@ -203,14 +203,19 @@ async def run_due(at: datetime | None = None) -> list[dict]:
 
 # ── Replies on the call ───────────────────────────────────────────────────────
 
-_DECLINE = re.compile(r"^(no|nope|nah|nothing|i'm good|im good|all good|that's all|that's it|thats all|thats it|"
-                      r"bye|goodbye|no thanks?|no thank you)\b")
+# Words that make up a "nothing to change" reply. Every word has to be one of
+# these, so "no, cancel my 3pm" is a request, not a goodbye.
+_DONE_WORDS = {
+    "no", "nope", "nah", "nothing", "else", "to", "change", "thanks", "thank", "you", "i'm", "im", "i", "am",
+    "good", "all", "that's", "thats", "that", "is", "it", "fine", "okay", "ok", "great", "sounds", "perfect",
+    "cheers", "bye", "goodbye", "jarvis", "have", "a", "nice", "day",
+}
 
 
 def is_done(heard: str) -> bool:
-    """'No thanks', 'that's all', 'bye': short answers that mean there's nothing to change."""
-    text = re.sub(r"[^\w' ]", "", heard.lower()).strip()
-    return bool(_DECLINE.match(text)) and len(text.split()) <= 4 or "goodbye" in text
+    """'No thanks', 'that's all', 'bye': answers that mean there's nothing to change."""
+    words = re.sub(r"[^\w' ]", " ", heard.lower()).split()
+    return bool(words) and all(w in _DONE_WORDS for w in words)
 
 
 async def create_task(user_id: str, request: str) -> str:

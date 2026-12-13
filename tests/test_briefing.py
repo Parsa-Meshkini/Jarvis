@@ -194,7 +194,9 @@ async def test_silence_ends_the_briefing(client, signed):  # noqa: F811
 
 @pytest.mark.parametrize("heard, done", [
     ("No thanks", True), ("nope", True), ("That's all, bye!", True), ("I'm good, thank you", True),
+    ("Nothing to change", True), ("No, that's it. Goodbye Jarvis", True),
     ("No, move my haircut to Friday instead", False), ("Cancel my dinner tonight", False),
+    ("No, cancel my 3pm", False), ("Nothing, but book dinner. Bye", False),
 ])
 def test_knows_when_there_is_nothing_to_change(heard, done):
     assert briefing.is_done(heard) is done
