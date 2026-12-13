@@ -472,6 +472,10 @@ async def finish(call: dict, final_status: str) -> None:
     await _summarise(call)
     purpose = call.get("purpose", "book")
     try:
+        from app.services import hold_flow
+        if purpose in hold_flow.HOLD_PURPOSES:
+            await hold_flow.finish(call, final_status)
+            return
         if purpose == "quote" and (final_status == "answered" or call.get("price") or call.get("answer")):
             await _next_quote(call, "answered", "")
             return
