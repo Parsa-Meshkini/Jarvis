@@ -73,7 +73,7 @@ async def test_booking_conversation_end_to_end(client, signed, extractor, monkey
 
     extractor.append({"asked_for": "availability", "update_state": {"business_offered_times": "2pm or 3:30pm"}})
     turn = await signed(f"/voice/booking-respond?cid={cid}", {"SpeechResult": "We have 2pm or 3:30pm"})
-    assert "2pm works perfectly. Please book that for Ada." in turn.text
+    assert "2pm works. Please book that for Ada." in turn.text
     assert (await voice_calls.get_call(cid))["booked_time"] == "2pm"
 
     extractor.append({"asked_for": "confirm", "update_state": {}})
@@ -229,3 +229,54 @@ async def test_real_call_completes_the_deferred_task(client, signed, extractor, 
     assert calendar_step["status"] == "completed"
     assert "T15:00" in calendar_step["output"]["start"]
     assert task["summary"] == "Found Sample Barber Co. → Booked with Sample Barber Co. at 3pm"
+
+
+async def test_offer_outside_window_is_pushed_back_once(client, signed, extractor, monkeypatch):
+    """Asked for the afternoon, offered 6pm: ask once for the afternoon, then accept and flag it."""
+    recorded = []
+
+    async def fake_finish(task_id, **kwargs):
+        recorded.append(kwargs["message"])
+
+    async def busy_at_six(params):
+        return {"available": False, "message": "1 event"}
+    monkeypatch.setattr(voice, "finish_call", fake_finish)
+    monkeypatch.setattr(voice, "check_calendar", busy_at_six)
+
+    call = await voice_calls.create_call(business_name="Throne", service="haircut", date="2026-12-15",
+                                         time="afternoon", client_name="Ada", status="in-progress")
+    cid = call["call_id"]
+
+    extractor.append({"asked_for": "availability", "update_state": {"business_offered_times": "6pm"}})
+    first = await signed(f"/voice/booking-respond?cid={cid}", {"SpeechResult": "We have 6pm"})
+    assert "anything between 12pm and 5pm" in first.text
+    assert (await voice_calls.get_call(cid)).get("booked_time") is None
+
+    extractor.append({"asked_for": "availability", "update_state": {"business_offered_times": "6pm"}})
+    second = await signed(f"/voice/booking-respond?cid={cid}", {"SpeechResult": "Sorry, only 6pm"})
+    assert "6pm works. Please book that for Ada." in second.text
+
+    extractor.append({"asked_for": "confirm", "update_state": {}})
+    await signed(f"/voice/booking-respond?cid={cid}", {"SpeechResult": "You're booked"})
+    assert recorded == ["Booked with Throne at 6pm (outside your preferred afternoon)"
+                        " — this clashes with something on your calendar"]
+
+
+def test_fits_window():
+    assert voice.fits_window("2pm", "afternoon")
+    assert voice.fits_window("5pm", "afternoon")
+    assert not voice.fits_window("6pm", "afternoon")
+    assert not voice.fits_window("9am", "afternoon")
+    assert voice.fits_window("6pm", "")
+
+
+async def test_trial_call_hung_up_before_jarvis_spoke(signed, monkeypatch):
+    messages = []
+
+    async def fake_finish(task_id, **kwargs):
+        messages.append(kwargs["message"])
+    monkeypatch.setattr(voice, "finish_call", fake_finish)
+
+    call = await voice_calls.create_call(status="calling", task_id="t")
+    await signed(f"/voice/status-callback?cid={call['call_id']}", {"CallStatus": "completed"})
+    assert "press any key after the trial message" in messages[0]

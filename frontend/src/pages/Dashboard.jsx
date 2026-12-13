@@ -1,7 +1,7 @@
 import { Brain, History, ListChecks, LogOut, Menu, Phone, Sparkles, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { checkHealth, deleteTask, errorMessage, fetchTasks, pollTask, sendCommand } from '../api'
+import { TERMINAL, checkHealth, deleteTask, errorMessage, fetchTasks, pollTask, sendCommand, waitingOnCall } from '../api'
 import CommandInput from '../components/CommandInput'
 import IntegrationNotice from '../components/IntegrationNotice'
 import Logo from '../components/Logo'
@@ -69,16 +69,22 @@ export default function Dashboard() {
     return () => poll.current?.cancel()
   }, [loadTasks, refreshUser])
 
-  const follow = async (taskId) => {
+  /** Keeps `active` in sync with a task until it is finished, including any phone call it waits on. */
+  const follow = (taskId) => {
     poll.current?.cancel()
-    poll.current = pollTask(taskId, setActive)
-    try {
-      await poll.current
-    } catch (err) {
-      setError(errorMessage(err, err.message))
-    } finally {
-      loadTasks()
-    }
+    let steppedDone = false
+    poll.current = pollTask(taskId, (task) => {
+      setActive(task)
+      // Free the command bar once the steps have run; a call may keep going for minutes.
+      if (!steppedDone && TERMINAL.includes(task.status)) {
+        steppedDone = true
+        setBusy(false)
+        loadTasks()
+      }
+    })
+    poll.current
+      .catch((err) => setError(errorMessage(err, err.message)))
+      .finally(() => { setBusy(false); loadTasks() })
   }
 
   const run = async (text) => {
@@ -89,10 +95,9 @@ export default function Dashboard() {
       const { task_id: id } = await sendCommand(text)
       setActive({ task_id: id, request: text, status: 'queued', steps: [] })
       loadTasks()
-      await follow(id)
+      follow(id)
     } catch (err) {
       setError(errorMessage(err))
-    } finally {
       setBusy(false)
     }
   }
@@ -102,6 +107,7 @@ export default function Dashboard() {
     setActive(task)
     setTab('task')
     setDrawer(false)
+    if (waitingOnCall(task)) follow(task.task_id)
   }
 
   const remove = async () => {

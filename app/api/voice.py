@@ -25,7 +25,8 @@ from app.services.auth_service import get_current_user
 from app.services.llm_service import LLMError, complete_chat, complete_json
 from app.services.task_runner import finish_call
 from app.tools.calendar_tool import add_to_calendar
-from app.tools.timeparse import find_offered_time, parse_date
+from app.tools.calendar_tool import check_calendar
+from app.tools.timeparse import find_offered_time, parse_date, parse_time, time_window
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/voice", tags=["voice"])
@@ -128,6 +129,21 @@ def _spoken_date(value: str) -> str:
     return day.strftime("%A, %B ") + str(day.day)
 
 
+def _spoken_clock(value) -> str:
+    """time(17, 0) → '5pm', time(14, 30) → '2:30pm'."""
+    hour = value.hour % 12 or 12
+    minutes = f":{value.minute:02d}" if value.minute else ""
+    return f"{hour}{minutes}{'am' if value.hour < 12 else 'pm'}"
+
+
+def fits_window(offered: str, wanted: str) -> bool:
+    """Whether an offered time (e.g. '6pm') falls inside the window the user asked for."""
+    if not wanted:
+        return True
+    start, end = time_window(wanted)
+    return start <= parse_time(offered) <= end
+
+
 def _missing_call() -> Response:
     twiml = VoiceResponse()
     twiml.say("Sorry, this call has expired. Goodbye.", voice=POLLY_VOICE)
@@ -196,11 +212,19 @@ def booking_reply(signal: dict, call: dict, utterance: str, phone: str = "") -> 
 
     if asked == "availability":
         offered = find_offered_time(updates.get("business_offered_times") or "") or find_offered_time(utterance)
-        if offered:
-            patch["booked_time"] = offered
-            who = f" for {name}" if name else ""
-            return f"{offered} works perfectly. Please book that{who}.", patch, None
-        return "That sounds good — what time would that be?", patch, None
+        if not offered:
+            return "That sounds good — what time would that be?", patch, None
+        wanted = call.get("time") or ""
+        if not fits_window(offered, wanted) and not call.get("asked_for_window"):
+            # Ask once for the time the user wanted before settling for something else.
+            start, end = time_window(wanted)
+            patch["asked_for_window"] = True
+            return (f"Hmm, {offered} is a little outside what my client asked for. "
+                    f"Is there anything between {_spoken_clock(start)} and {_spoken_clock(end)}?"), patch, None
+        patch["booked_time"] = offered
+        patch["outside_window"] = not fits_window(offered, wanted)
+        who = f" for {name}" if name else ""
+        return f"{offered} works. Please book that{who}.", patch, None
 
     if asked == "confirm":
         if booked:
@@ -220,6 +244,14 @@ def booking_reply(signal: dict, call: dict, utterance: str, phone: str = "") -> 
 
 async def _record_booking(call: dict) -> None:
     """After a confirmed booking: add it to the calendar and update the task."""
+    message = f"Booked with {call.get('business_name')} at {call.get('booked_time')}"
+    if call.get("outside_window"):
+        message += f" (outside your preferred {call.get('time')})"
+        # Only the requested window was checked before the call.
+        free = await check_calendar({"user_id": call.get("user_id"), "date": call.get("date"),
+                                     "time_range": call.get("booked_time")})
+        if free.get("available") is False:
+            message += " — this clashes with something on your calendar"
     calendar = await add_to_calendar({
         "user_id": call.get("user_id"),
         "business_name": call.get("business_name"),
@@ -229,7 +261,7 @@ async def _record_booking(call: dict) -> None:
     })
     await finish_call(
         call.get("task_id"),
-        message=f"Booked with {call.get('business_name')} at {call.get('booked_time')}",
+        message=message,
         booked_time=call.get("booked_time"),
         calendar_output=calendar,
     )
@@ -285,7 +317,14 @@ async def status_callback(cid: str, form: dict = Depends(twilio_form)):
         if status in TERMINAL_TWILIO:
             final = "ended" if status == "completed" else status
             await voice_calls.update_call(cid, status=final)
-            await finish_call(call.get("task_id"), message=f"Call {final.replace('-', ' ')} — nothing was booked")
+            if final == "ended" and not call.get("transcript"):
+                # Answered, but our webhook was never asked what to say. On Twilio trial
+                # accounts that means the trial message wasn't followed by a key press.
+                message = ("The call ended before Jarvis could speak — on a Twilio trial account, "
+                           "press any key after the trial message")
+            else:
+                message = f"Call {final.replace('-', ' ')} — nothing was booked"
+            await finish_call(call.get("task_id"), message=message)
         else:
             await voice_calls.update_call(cid, status=status)
     return Response(status_code=204)

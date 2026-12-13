@@ -53,10 +53,13 @@ export const deleteMemory = (key) => data(api.delete(`/memory/${encodeURICompone
 export const fetchCalls = () => data(api.get('/voice/calls'))
 export const fetchCall = (callId) => data(api.get(`/voice/calls/${callId}`))
 
-const TERMINAL = ['completed', 'partial', 'failed']
+export const TERMINAL = ['completed', 'partial', 'failed']
 
-/** Polls a task until it finishes, calling onUpdate with each snapshot. */
-export function pollTask(taskId, onUpdate, { intervalMs = 1200, timeoutMs = 5 * 60_000 } = {}) {
+/** A task can be "completed" while a step still waits on a live phone call. */
+export const waitingOnCall = (task) => task?.steps?.some((s) => s.status === 'deferred')
+
+/** Polls a task until it finishes (including any call it is waiting on), calling onUpdate with each snapshot. */
+export function pollTask(taskId, onUpdate, { intervalMs = 1500, timeoutMs = 10 * 60_000 } = {}) {
   const started = Date.now()
   let timer
   let stopped = false
@@ -66,7 +69,7 @@ export function pollTask(taskId, onUpdate, { intervalMs = 1200, timeoutMs = 5 * 
       try {
         const task = await fetchTask(taskId)
         onUpdate(task)
-        if (TERMINAL.includes(task.status)) return resolve(task)
+        if (TERMINAL.includes(task.status) && !waitingOnCall(task)) return resolve(task)
         if (Date.now() - started > timeoutMs) return reject(new Error('Jarvis is taking too long — check back in History.'))
         timer = setTimeout(tick, intervalMs)
       } catch (err) {
