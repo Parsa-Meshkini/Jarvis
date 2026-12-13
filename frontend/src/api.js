@@ -69,6 +69,8 @@ export const rescheduleBooking = (bookingId, date, time) =>
 export const fetchCalendarFeed = () => data(api.get('/bookings/calendar-feed'))
 export const resetCalendarFeed = () => data(api.post('/bookings/calendar-feed/reset'))
 
+export const startRepeating = (bookingId, everyWeeks) =>
+  data(api.post(`/bookings/${bookingId}/repeat`, { every_weeks: everyWeeks }))
 export const stopRepeating = (bookingId) => data(api.post(`/bookings/${bookingId}/stop-repeating`))
 export const fetchRegulars = () => data(api.get('/regulars'))
 export const forgetRegular = (service) => data(api.delete(`/regulars/${encodeURIComponent(service)}`))

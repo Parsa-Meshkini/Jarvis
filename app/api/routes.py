@@ -295,6 +295,19 @@ async def calendar_feed_ics(token: str):
     )
 
 
+class RepeatRequest(BaseModel):
+    every_weeks: int = Field(ge=1, le=52)
+
+
+@router.post("/bookings/{booking_id}/repeat", tags=["bookings"])
+async def start_repeating(booking_id: str, body: RepeatRequest, user: dict = Depends(get_current_user)):
+    """Repeat this booking every N weeks. Each next one waits for your OK before Jarvis calls."""
+    booking = await bookings.start_repeating(user["sub"], booking_id, body.every_weeks)
+    if booking is None:
+        raise HTTPException(status_code=404, detail="Booking not found")
+    return booking.to_dict()
+
+
 @router.post("/bookings/{booking_id}/stop-repeating", tags=["bookings"])
 async def stop_repeating(booking_id: str, user: dict = Depends(get_current_user)):
     """Keep this booking but stop Jarvis preparing the next one in its series."""

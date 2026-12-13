@@ -121,6 +121,23 @@ async def stop_repeating(user_id: str, booking_id: str) -> Booking | None:
     return await get_booking(user_id, booking_id)
 
 
+async def start_repeating(user_id: str, booking_id: str, weeks: int) -> Booking | None:
+    """Make a booking repeat every `weeks` weeks; Jarvis asks before booking each next one."""
+    booking = await get_booking(user_id, booking_id)
+    if booking is None or booking.status != "confirmed":
+        return None
+    async with AsyncSessionLocal() as db:
+        row = await db.get(Booking, booking.id)
+        if row.repeat_every_weeks is None:
+            # Starting a series: the next one hasn't been prepared yet. (Changing the
+            # interval of a running series keeps it, so nothing gets prepared twice.)
+            row.next_scheduled = False
+        row.repeat_every_weeks = weeks
+        row.series_id = row.series_id or str(uuid.uuid4())
+        await db.commit()
+    return await get_booking(user_id, booking_id)
+
+
 def _iso(value: str | None) -> str:
     try:
         return parse_date(value).isoformat()
