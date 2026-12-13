@@ -30,6 +30,8 @@ const TITLES = { upcoming: 'Upcoming', calls: 'Calls', memory: 'What Jarvis know
 
 function greeting() {
   const hour = new Date().getHours()
+  // Before 5am is still "last night" to most people.
+  if (hour < 5) return 'Good evening'
   return hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'
 }
 
