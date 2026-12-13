@@ -57,3 +57,16 @@ async def test_zero_turns_a_limit_off(client, monkeypatch):
     for _ in range(15):
         res = await client.post("/auth/login", json={"email": "ada@example.com", "password": "nope-nope"})
         assert res.status_code == 401
+
+
+async def test_faked_forwarded_ips_still_hit_the_per_account_limit(client, monkeypatch):
+    monkeypatch.setattr(settings, "LOGIN_RATE_LIMIT", 3)
+    monkeypatch.setattr(settings, "LOGIN_ACCOUNT_RATE_LIMIT", 5)
+    await make_user(client)
+    wrong = {"email": "ada@example.com", "password": "wrong-password"}
+
+    for i in range(5):
+        res = await client.post("/auth/login", json=wrong, headers={"X-Forwarded-For": f"203.0.113.{i}"})
+        assert res.status_code == 401
+    res = await client.post("/auth/login", json=wrong, headers={"X-Forwarded-For": "203.0.113.99"})
+    assert res.status_code == 429

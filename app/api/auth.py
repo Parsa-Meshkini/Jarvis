@@ -84,10 +84,12 @@ async def register(body: RegisterRequest, request: Request, db: AsyncSession = D
 
 @router.post("/login")
 async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
-    attempt = f"{ratelimit.client_ip(request)}:{body.email.strip().lower()}"
+    email = body.email.strip().lower()
+    attempt = f"{ratelimit.client_ip(request)}:{email}"
+    too_many = "Too many sign-in attempts, try again in a few minutes"
+    await ratelimit.enforce("login", attempt, settings.LOGIN_RATE_LIMIT, settings.LOGIN_RATE_WINDOW, too_many)
     await ratelimit.enforce(
-        "login", attempt, settings.LOGIN_RATE_LIMIT, settings.LOGIN_RATE_WINDOW,
-        "Too many sign-in attempts, try again in a few minutes",
+        "login-account", email, settings.LOGIN_ACCOUNT_RATE_LIMIT, settings.LOGIN_RATE_WINDOW, too_many,
     )
     user = await get_user_by_email(body.email, db)
     if user and body.password == LEGACY_GOOGLE_PASSWORD and verify_password(body.password, user.password):
@@ -100,6 +102,7 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
             raise HTTPException(status_code=401, detail="This account uses Google sign-in")
         raise HTTPException(status_code=401, detail="Invalid email or password")
     await ratelimit.clear("login", attempt)
+    await ratelimit.clear("login-account", email)
     return _session(user)
 
 
