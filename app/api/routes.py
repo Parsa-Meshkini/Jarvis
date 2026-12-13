@@ -195,6 +195,19 @@ async def reschedule_booking(booking_id: str, body: RescheduleRequest, request: 
                                {"date": body.date, "time": body.time})
 
 
+@router.get("/regulars", tags=["bookings"])
+async def list_regulars(user: dict = Depends(get_current_user)):
+    """The place the user last booked for each service. Jarvis calls these first."""
+    return await bookings.list_regulars(user["sub"])
+
+
+@router.delete("/regulars/{service}", tags=["bookings"])
+async def forget_regular(service: str, user: dict = Depends(get_current_user)):
+    if not await bookings.forget_regular(user["sub"], service):
+        raise HTTPException(status_code=404, detail="No regular for that service")
+    return {"status": "forgotten", "service": service}
+
+
 # ── Memory ────────────────────────────────────────────────────────────────────
 
 _KEY_RE = re.compile(r"^[a-z0-9_]{1,50}$")

@@ -1,6 +1,7 @@
 import { Ban, PhoneForwarded, PhoneIncoming, PhoneOutgoing, ShieldCheck } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { errorMessage, fetchCall, fetchCalls, saveScreenRule } from '../api'
+import { holdPhase, offerText } from '../lib/callPhase'
 import ScreeningRules from './ScreeningRules'
 import StatusBadge, { Spinner } from './StatusBadge'
 
@@ -102,6 +103,7 @@ function Transcript({ callId, onRuleSaved }) {
   if (!call) return <div className="h-40 animate-pulse rounded-2xl bg-ink-800/60" />
   const screened = call.purpose === 'screen'
   const other = call.direction === 'inbound' ? call.caller_name || 'Caller' : call.business || 'Business'
+  const phase = holdPhase(call)
   return (
     <div className="card overflow-hidden">
       <div className="flex items-center justify-between gap-3 border-b border-ink-700/60 px-4 py-3">
@@ -112,15 +114,20 @@ function Transcript({ callId, onRuleSaved }) {
           <p className="flex items-center gap-2 text-xs text-ink-400">
             {screened
               ? <><ShieldCheck size={12} /> Screened by Jarvis <CategoryTag category={call.category} /></>
+              : phase
+              ? <span className="font-mono tabular-nums text-brand-cyan">{phase}</span>
               : <>{call.service ? `${call.service} · ` : ''}{call.booked_time ? `booked for ${call.booked_time}` : call.direction}</>}
           </p>
         </div>
         <StatusBadge status={call.status} />
       </div>
       {screened && <ScreenedDetails call={call} onRuleSaved={onRuleSaved} />}
-      {!screened && (call.summary || call.answer) && (
+      {!screened && (call.summary || call.answer || call.offers?.length > 0) && (
         <div className="space-y-1 border-b border-ink-700/60 bg-ink-850 px-4 py-3 text-sm">
           {call.answer && <p className="text-ink-100"><span className="font-medium">Answer:</span> {call.answer}</p>}
+          {call.offers?.map((offer, i) => (
+            <p key={i} className="text-ink-100"><span className="font-medium">Offer:</span> {offerText(offer)}</p>
+          ))}
           {call.summary && <p className="text-ink-300">{call.summary}</p>}
         </div>
       )}
@@ -186,7 +193,7 @@ export default function VoicePanel() {
           const screened = call.purpose === 'screen'
           const Icon = screened ? ShieldCheck : call.direction === 'inbound' ? PhoneIncoming : PhoneOutgoing
           const title = screened ? call.caller_name || call.caller || 'Unknown caller' : call.business || 'Call'
-          const preview = screened ? call.reason || call.message || call.last_message : call.last_message
+          const preview = screened ? call.reason || call.message || call.last_message : holdPhase(call) || call.last_message
           return (
             <li key={call.call_id}>
               <button type="button" onClick={() => setSelected(call.call_id)} aria-current={current === call.call_id || undefined}

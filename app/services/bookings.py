@@ -1,4 +1,4 @@
-"""Bookings Jarvis has made: listing, matching, updating, and repeating them."""
+"""Bookings Jarvis has made: listing, matching, updating, repeating them, and the regulars they reveal."""
 import logging
 import uuid
 from datetime import date, timedelta
@@ -47,6 +47,64 @@ async def find_booking(user_id: str, booking_id: str | None = None, query: str |
         best = max(upcoming, key=score, default=None)
         return best if best and score(best) else None
     return upcoming[0] if len(upcoming) == 1 else None
+
+
+# ── Regulars ─────────────────────────────────────────────────────────────────
+# A regular is the business the user last booked for a service. It is derived
+# from confirmed bookings, so there is nothing extra to keep in sync.
+
+def _service_key(service: str | None) -> str:
+    return " ".join((service or "").lower().split())
+
+
+async def list_regulars(user_id: str) -> list[dict]:
+    """The last business booked for each service, newest first."""
+    async with AsyncSessionLocal() as db:
+        result = await db.execute(
+            select(Booking).where(Booking.user_id == user_id, Booking.status == "confirmed",
+                                  Booking.is_regular.is_(True))
+            .order_by(Booking.date.desc(), Booking.created_at.desc())
+        )
+        regulars: dict[str, dict] = {}
+        for b in result.scalars().all():
+            key = _service_key(b.service)
+            if key in regulars:
+                regulars[key]["visits"] += b.business_name == regulars[key]["business_name"]
+                continue
+            regulars[key] = {
+                "service": key, "kind": b.kind, "business_name": b.business_name,
+                "phone_number": b.business_phone, "address": b.address,
+                "time": b.time, "party_size": b.party_size, "last_date": b.date, "visits": 1,
+            }
+        return list(regulars.values())
+
+
+async def find_regular(user_id: str | None, service: str | None) -> dict | None:
+    """The regular for `service`: an exact match, else the one sharing the most words with it."""
+    key = _service_key(service)
+    if not user_id or not key:
+        return None
+    regulars = await list_regulars(user_id)
+    exact = next((r for r in regulars if r["service"] == key), None)
+    if exact:
+        return exact
+    words = {w for w in key.split() if len(w) > 2}
+    def overlap(r: dict) -> int:
+        return len(words & set(r["service"].split()))
+    best = max(regulars, key=overlap, default=None)
+    return best if best and overlap(best) else None
+
+
+async def forget_regular(user_id: str, service: str) -> bool:
+    """Stop treating past bookings for `service` as a regular. The bookings themselves stay."""
+    key = _service_key(service)
+    async with AsyncSessionLocal() as db:
+        result = await db.execute(select(Booking).where(Booking.user_id == user_id, Booking.is_regular.is_(True)))
+        matched = [b for b in result.scalars().all() if _service_key(b.service) == key]
+        for b in matched:
+            b.is_regular = False
+        await db.commit()
+        return bool(matched)
 
 
 def _iso(value: str | None) -> str:

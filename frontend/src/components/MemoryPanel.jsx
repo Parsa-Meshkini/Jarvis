@@ -1,6 +1,7 @@
 import { Check, Pencil, Plus, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { deleteMemory, errorMessage, fetchMemory, saveMemory } from '../api'
+import RegularsList from './RegularsList'
 import { Spinner } from './StatusBadge'
 
 export const FIELDS = [
@@ -131,6 +132,8 @@ export default function MemoryPanel() {
         </div>
         {error && <p className="text-xs text-bad">{error}</p>}
       </form>
+
+      <RegularsList />
     </div>
   )
 }

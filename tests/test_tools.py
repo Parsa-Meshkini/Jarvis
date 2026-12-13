@@ -70,13 +70,14 @@ async def test_search_uses_places_api_new(monkeypatch):
                 "id": "p1", "displayName": {"text": "Throne Barbershop"}, "formattedAddress": "1 Queen St",
                 "rating": 4.8, "userRatingCount": 300, "internationalPhoneNumber": "+1 416-555-0100",
                 "currentOpeningHours": {"openNow": True}, "googleMapsUri": "https://maps.google.com/?cid=1",
+                "location": {"latitude": 43.65, "longitude": -79.38},
             }]}))
         result = await search_places({"query": "barber", "location": "Toronto"})
     assert route.calls[0].request.headers["X-Goog-Api-Key"] == "key"
     assert result["top_pick"] == {
         "name": "Throne Barbershop", "address": "1 Queen St", "rating": 4.8, "reviews": 300,
         "phone_number": "+1 416-555-0100", "open_now": True, "maps_url": "https://maps.google.com/?cid=1",
-        "place_id": "p1",
+        "place_id": "p1", "location": {"lat": 43.65, "lng": -79.38},
     }
 
 
@@ -111,14 +112,20 @@ async def test_search_reports_bad_location(monkeypatch):
 # ── calling ───────────────────────────────────────────────────────────────────
 
 class FakeTwilio:
+    """Stands in for twilio.rest.Client: records calls placed and live calls updated."""
     placed: list[dict] = []
+    updated: list[dict] = []
 
     def __init__(self, *args):
         self.calls = self
 
     def create(self, **kwargs):
         FakeTwilio.placed.append(kwargs)
-        return type("Call", (), {"sid": "CA123"})()
+        return type("Call", (), {"sid": f"CA{len(FakeTwilio.placed)}23"})()
+
+    def __call__(self, sid):
+        """client.calls(sid).update(twiml=...) redirects a call that's already connected."""
+        return type("CallContext", (), {"update": lambda _, **kw: FakeTwilio.updated.append({"sid": sid, **kw})})()
 
 
 @pytest.fixture
@@ -128,7 +135,7 @@ def twilio(monkeypatch):
     monkeypatch.setattr(settings, "TWILIO_PHONE_NUMBER", "+15550001111")
     import twilio.rest
     monkeypatch.setattr(twilio.rest, "Client", FakeTwilio)
-    FakeTwilio.placed = []
+    FakeTwilio.placed, FakeTwilio.updated = [], []
     return FakeTwilio
 
 
@@ -259,3 +266,35 @@ async def test_quotes_prefer_different_businesses(monkeypatch):
     names = [call["business_name"]] + [q["name"] for q in call["quote_queue"]]
     assert names == ["Great Canadian Oil Change", "Mr. Lube", "Jiffy"]
     assert describe(call) == "Call Great Canadian Oil Change, Mr. Lube and Jiffy one after another and ask: “How much?”"
+
+
+async def test_stock_check_calls_every_branch_once(monkeypatch):
+    """Unlike quotes, two branches of one chain can stock differently, so both get a call."""
+    monkeypatch.setattr(settings, "TEST_BUSINESS_PHONE", "+15559998888")
+    from app.tools.calling import describe, prepare
+    call = await prepare("check_stock", {
+        "business_name": "Best Buy", "phone_number": "+14165550200", "item": "the Pixel 9 in black",
+        "alternatives": [{"name": "Best Buy", "phone_number": "+14165550200"},  # same store listed twice
+                         {"name": "Best Buy", "phone_number": "+14165550201"},
+                         {"name": "Staples", "phone_number": "+14165550202"},
+                         {"name": "Visions", "phone_number": "+14165550203"}]})
+    assert call["purpose"] == "stock" and call["question"] == "do you have the Pixel 9 in black in stock?"
+    assert [call["business_phone"]] + [q["phone_number"] for q in call["quote_queue"]] == [
+        "+14165550200", "+14165550201", "+14165550202"]
+    assert describe(call) == ("Call Best Buy, Best Buy and Staples one after another "
+                              "to check if they have the Pixel 9 in black in stock")
+    assert (await prepare("check_stock", {"business_name": "Best Buy", "phone_number": "+1"}))["status"] == "error"
+    assert (await prepare("check_stock", {"item": "a PS5"}))["status"] == "skipped"
+
+
+async def test_stock_check_without_twilio_is_clearly_simulated(monkeypatch):
+    for key in ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_PHONE_NUMBER"):
+        monkeypatch.setattr(settings, key, "")
+    result = await calling.check_stock({
+        "business_name": "Best Buy", "phone_number": "+14165550200", "item": "a PS5",
+        "alternatives": [{"name": "Walmart", "phone_number": "+14165550201"},
+                         {"name": "EB Games", "phone_number": "+14165550202"}]})
+    assert result["simulated"] is True and result["status"] == "checked"
+    assert result["message"] == "Simulated stock check of 3 stores, set Twilio keys to really call"
+    assert [s["in_stock"] for s in result["stores"]] == [True, None, False]
+    assert all(s["notes"].startswith("(simulated)") for s in result["stores"])

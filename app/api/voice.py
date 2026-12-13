@@ -1,6 +1,10 @@
 """Twilio voice webhooks and the dashboard's call endpoints.
 
 Outbound call:   /voice/outbound → /voice/booking-respond (loop) → hang up
+Hold for me:     /voice/outbound → /voice/hold-respond (loop) → conference,
+                 then the user's leg: /voice/hold-connect → /voice/hold-accept
+Lower my bill:   /voice/outbound → /voice/hold-respond (loop) → /voice/booking-respond (loop),
+                 and the same conference if the agent needs the account holder
 Inbound call:    /voice/incoming → /voice/inbound-respond (loop), when the user calls
 Screened call:   /voice/incoming → /voice/screen-respond (loop), anyone else (app/services/screening.py)
 Call progress:   /voice/status-callback
@@ -16,13 +20,13 @@ from pathlib import Path
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from twilio.request_validator import RequestValidator
-from twilio.twiml.voice_response import Gather, VoiceResponse
+from twilio.twiml.voice_response import Dial, Gather, VoiceResponse
 
 from app.agents.memory import build_user_context, find_user_by_phone
 from app.agents.prompts import INBOUND_PROMPT
 from app.core.config import settings
 from app.core.public_url import get_public_url
-from app.services import call_flow, screening, voice_calls, voices
+from app.services import bill_flow, call_flow, hold_flow, screening, voice_calls, voices
 from app.services.auth_service import get_current_user
 from app.services.llm_service import LLMError, complete_chat
 
@@ -134,6 +138,10 @@ async def outbound_answered(cid: str, form: dict = Depends(twilio_form)):
     call = await voice_calls.get_call(cid)
     if call is None:
         return _missing_call()
+    if call.get("purpose") in hold_flow.HOLD_PURPOSES:
+        # Don't talk yet: there's usually a phone menu first.
+        await voice_calls.update_call(cid, **hold_flow.answered(), call_sid=form.get("CallSid") or call.get("call_sid"))
+        return await _hold_twiml(cid, hold_flow.Move("listen"), call.get("voice"))
     line = call_flow.opening(call)
     await voice_calls.update_call(cid, status="in-progress", call_sid=form.get("CallSid") or call.get("call_sid"))
     await voice_calls.append_turn(cid, "assistant", line)
@@ -159,12 +167,17 @@ async def booking_respond(cid: str, background: BackgroundTasks, form: dict = De
         return await _speak_and_listen("Sorry, I didn't catch that, could you say it again?", action, call.get("voice"))
 
     call = await voice_calls.append_turn(cid, "user", heard)
-    reply, patch, final_status = await call_flow.respond(call, heard)
-    if not final_status and len(call["transcript"]) >= settings.MAX_CALL_TURNS * 2:
+    respond = bill_flow.negotiate if call.get("purpose") == "bills" else call_flow.respond
+    reply, patch, final_status = await respond(call, heard)
+    if not final_status and len(call["transcript"]) - call.get("talk_from", 0) >= settings.MAX_CALL_TURNS * 2:
         reply, final_status = "Thanks for your time, I'll follow up later. Goodbye!", "ended"
 
     call = await voice_calls.update_call(cid, silences=0, **patch)
     await voice_calls.append_turn(cid, "assistant", reply)
+    if final_status == "transfer":
+        # The agent needs the account holder: same warm transfer as hold for me.
+        background.add_task(hold_flow.call_user, call)
+        return await _hold_twiml(cid, hold_flow.Move("transfer", text=reply), call.get("voice"))
     if final_status:
         call = await voice_calls.update_call(cid, status=final_status)
         background.add_task(call_flow.finish, call, final_status)
@@ -179,12 +192,120 @@ async def status_callback(cid: str, background: BackgroundTasks, form: dict = De
     if call is None or not status:
         return Response(status_code=204)
     if call.get("status") in voice_calls.ACTIVE_STATUSES:
+        if status not in TERMINAL_TWILIO and call.get("status") in voice_calls.HOLD_PHASES:
+            return Response(status_code=204)  # the hold flow tracks its own phase
         if status in TERMINAL_TWILIO:
             final = "ended" if status == "completed" else status
             call = await voice_calls.update_call(cid, status=final)
             background.add_task(call_flow.finish, call, final)
         else:
             await voice_calls.update_call(cid, status=status)
+    return Response(status_code=204)
+
+
+# ── Hold for me ───────────────────────────────────────────────────────────────
+
+def _conference(cid: str) -> str:
+    return f"jarvis-hold-{cid}"
+
+
+async def _hold_twiml(cid: str, move: hold_flow.Move, voice: str | None = None) -> Response:
+    """TwiML for the company leg: act on the menu or keep listening."""
+    public_url = await get_public_url()
+    twiml = VoiceResponse()
+    if move.kind == "end":
+        twiml.hangup()
+        return Response(str(twiml), media_type="application/xml")
+    if move.kind == "talk":
+        return await _speak_and_listen(move.text, f"/voice/booking-respond?cid={cid}", voice)
+    if move.kind == "transfer":
+        await _say(twiml, move.text, public_url, voice)
+        dial = Dial()
+        # They hear hold music until the user joins; the call ends when either side leaves.
+        dial.conference(_conference(cid), start_conference_on_enter=False, end_conference_on_exit=True, beep=False)
+        twiml.append(dial)
+        return Response(str(twiml), media_type="application/xml")
+    if move.kind == "press":
+        twiml.play(digits=f"w{move.digits}")
+    elif move.kind == "say":
+        await _say(twiml, move.text, public_url, voice)
+    gather = Gather(
+        input="dtmf speech", action=f"{public_url}/voice/hold-respond?cid={cid}", method="POST",
+        timeout=6 if move.kind in ("press", "say", "confirm") else 15,
+        speech_timeout="auto", speech_model="phone_call", language="en-US", action_on_empty_result=True,
+    )
+    if move.kind == "confirm":
+        await _say(gather, move.text, public_url, voice)
+    twiml.append(gather)
+    return Response(str(twiml), media_type="application/xml")
+
+
+@router.post("/hold-respond")
+async def hold_respond(cid: str, background: BackgroundTasks, form: dict = Depends(twilio_form)):
+    """Each thing the company's line says while Jarvis works through the menu and waits on hold."""
+    call = await voice_calls.get_call(cid)
+    if call is None:
+        return _missing_call()
+    heard = (form.get("SpeechResult") or "").strip()
+    move, patch = await hold_flow.next_move(call, heard)
+
+    if patch.get("heard_lines"):  # only new lines, so 30 minutes of repeats don't flood the transcript
+        await voice_calls.append_turn(cid, "user", heard)
+    call = await voice_calls.update_call(cid, **patch)
+    if move.kind == "press":
+        await voice_calls.append_turn(cid, "assistant", f"(pressed {move.digits})")
+    elif move.text:
+        await voice_calls.append_turn(cid, "assistant", move.text)
+
+    if move.final:
+        call = await voice_calls.update_call(cid, status=move.final)
+        background.add_task(call_flow.finish, call, move.final)
+    elif move.kind == "transfer":
+        background.add_task(hold_flow.call_user, call)
+    return await _hold_twiml(cid, move, call.get("voice"))
+
+
+@router.post("/hold-connect")
+async def hold_connect(cid: str, form: dict = Depends(twilio_form)):
+    """The user picked up Jarvis's call: check it's them (not voicemail) before joining."""
+    call = await voice_calls.get_call(cid)
+    if call is None or call.get("status") != "transferring":
+        return _missing_call()
+    public_url = await get_public_url()
+    client = call_flow._name(call.get("client_name"))
+    twiml = VoiceResponse()
+    gather = Gather(input="dtmf", num_digits=1, timeout=8, action=f"{public_url}/voice/hold-accept?cid={cid}",
+                    method="POST", action_on_empty_result=True)
+    await _say(gather, f"Hi{' ' + client if client else ''}, it's Jarvis. A person from {call['business_name']} is "
+                       "on the line for you. Press 1 to talk to them.", public_url, call.get("voice"))
+    twiml.append(gather)
+    return Response(str(twiml), media_type="application/xml")
+
+
+@router.post("/hold-accept")
+async def hold_accept(cid: str, background: BackgroundTasks, form: dict = Depends(twilio_form)):
+    call = await voice_calls.get_call(cid)
+    if call is None or call.get("status") != "transferring":
+        return _missing_call()
+    if not form.get("Digits"):
+        background.add_task(hold_flow.missed_user, call)
+        return await _speak_and_hang_up("Okay, I'll let them go. Goodbye!", call.get("voice"))
+    await voice_calls.update_call(cid, status="connected", transferred=True)
+    await voice_calls.append_turn(cid, "assistant", "(connected you)")
+    twiml = VoiceResponse()
+    await _say(twiml, "Connecting you now.", await get_public_url(), call.get("voice"))
+    dial = Dial()
+    dial.conference(_conference(cid), start_conference_on_enter=True, end_conference_on_exit=True, beep=False)
+    twiml.append(dial)
+    return Response(str(twiml), media_type="application/xml")
+
+
+@router.post("/hold-user-status")
+async def hold_user_status(cid: str, background: BackgroundTasks, form: dict = Depends(twilio_form)):
+    """The call to the user ended: if they never joined, let the person waiting go."""
+    call = await voice_calls.get_call(cid)
+    if call and call.get("status") == "transferring" and form.get("CallStatus") in TERMINAL_TWILIO:
+        background.add_task(hold_flow.missed_user, call)
     return Response(status_code=204)
 
 

@@ -1,16 +1,13 @@
 import { ChevronRight } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { fetchActiveCalls } from '../api'
+import { clock, holdPhase } from '../lib/callPhase'
 import SignalMark from './SignalMark'
 
 const VERB = {
   book: 'Booking with', inquire: 'Asking', cancel: 'Cancelling with', reschedule: 'Rescheduling with',
+  stock: 'Checking stock with', hold: 'Getting you a person at', bills: 'Asking for a better deal from',
   screen: 'Screening a call from',
-}
-
-function elapsed(iso) {
-  const seconds = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000))
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
 }
 
 /** Shown on every screen while Jarvis is on the phone. */
@@ -30,6 +27,7 @@ export default function LiveCallStrip({ onOpen }) {
   }, [])
 
   if (!call) return null
+  const phase = holdPhase(call)
   return (
     <button type="button" onClick={onOpen}
       className="flex w-full animate-fade-up items-center gap-3 rounded-2xl border border-brand-cyan/30 bg-brand-cyan/10 px-4 py-3 text-left transition-colors hover:border-brand-cyan/60">
@@ -41,10 +39,10 @@ export default function LiveCallStrip({ onOpen }) {
           {VERB[call.purpose] || 'On the phone with'} {call.business || 'a business'}
         </span>
         <span className="block truncate text-xs text-ink-300">
-          {call.last_message ? `“${call.last_message}”` : 'Ringing…'}
+          {phase || (call.last_message ? `“${call.last_message}”` : 'Ringing…')}
         </span>
       </span>
-      <span className="font-mono text-xs tabular-nums text-ink-300">{elapsed(call.created_at)}</span>
+      <span className="font-mono text-xs tabular-nums text-ink-300">{clock(call.created_at)}</span>
       <ChevronRight size={16} className="text-ink-400" />
     </button>
   )
