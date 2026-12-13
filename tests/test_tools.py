@@ -259,3 +259,35 @@ async def test_quotes_prefer_different_businesses(monkeypatch):
     names = [call["business_name"]] + [q["name"] for q in call["quote_queue"]]
     assert names == ["Great Canadian Oil Change", "Mr. Lube", "Jiffy"]
     assert describe(call) == "Call Great Canadian Oil Change, Mr. Lube and Jiffy one after another and ask: “How much?”"
+
+
+async def test_stock_check_calls_every_branch_once(monkeypatch):
+    """Unlike quotes, two branches of one chain can stock differently, so both get a call."""
+    monkeypatch.setattr(settings, "TEST_BUSINESS_PHONE", "+15559998888")
+    from app.tools.calling import describe, prepare
+    call = await prepare("check_stock", {
+        "business_name": "Best Buy", "phone_number": "+14165550200", "item": "the Pixel 9 in black",
+        "alternatives": [{"name": "Best Buy", "phone_number": "+14165550200"},  # same store listed twice
+                         {"name": "Best Buy", "phone_number": "+14165550201"},
+                         {"name": "Staples", "phone_number": "+14165550202"},
+                         {"name": "Visions", "phone_number": "+14165550203"}]})
+    assert call["purpose"] == "stock" and call["question"] == "do you have the Pixel 9 in black in stock?"
+    assert [call["business_phone"]] + [q["phone_number"] for q in call["quote_queue"]] == [
+        "+14165550200", "+14165550201", "+14165550202"]
+    assert describe(call) == ("Call Best Buy, Best Buy and Staples one after another "
+                              "to check if they have the Pixel 9 in black in stock")
+    assert (await prepare("check_stock", {"business_name": "Best Buy", "phone_number": "+1"}))["status"] == "error"
+    assert (await prepare("check_stock", {"item": "a PS5"}))["status"] == "skipped"
+
+
+async def test_stock_check_without_twilio_is_clearly_simulated(monkeypatch):
+    for key in ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_PHONE_NUMBER"):
+        monkeypatch.setattr(settings, key, "")
+    result = await calling.check_stock({
+        "business_name": "Best Buy", "phone_number": "+14165550200", "item": "a PS5",
+        "alternatives": [{"name": "Walmart", "phone_number": "+14165550201"},
+                         {"name": "EB Games", "phone_number": "+14165550202"}]})
+    assert result["simulated"] is True and result["status"] == "checked"
+    assert result["message"] == "Simulated stock check of 3 stores, set Twilio keys to really call"
+    assert [s["in_stock"] for s in result["stores"]] == [True, None, False]
+    assert all(s["notes"].startswith("(simulated)") for s in result["stores"])
