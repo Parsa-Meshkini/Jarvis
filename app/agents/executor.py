@@ -2,15 +2,20 @@
 
 Before any real phone call the run pauses with status "awaiting_approval";
 the task runner resumes it from that step once the user approves.
+
+When the user has a regular for the service being booked, that business is
+called first and anything search_places finds becomes a fallback.
 """
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from app.core.config import settings
+from app.services.bookings import find_regular
 from app.tools.calendar_tool import add_to_calendar, check_calendar
 from app.tools.calling import (
-    CALL_TOOLS, ask_business, call_business, cancel_booking, get_quotes, preview, reschedule_booking,
+    CALL_TOOLS, RESERVATION_WORDS, ask_business, call_business, cancel_booking, get_quotes, preview,
+    reschedule_booking,
 )
 from app.tools.search_tool import search_places
 
@@ -56,8 +61,56 @@ def _needs_approval(tool: str) -> bool:
     return tool in CALL_TOOLS and settings.twilio_configured and settings.REQUIRE_CALL_APPROVAL
 
 
+async def _regular_for(plan: dict, user_id: str | None) -> dict | None:
+    """The user's regular for the plan's booking, when Jarvis should call it first.
+
+    Not when the plan already names a business (repeat bookings, booking from a quote), the user named one,
+    or it is a restaurant table: those depend on the cuisine, so only "my usual" picks the last place.
+    """
+    step = next((s for s in plan.get("steps", []) if ALIASES.get(s["tool"], s["tool"]) == "call_business"), None)
+    if step is None:
+        return None
+    params = step.get("params") or {}
+    use = params.get("use_regular")
+    if use is False or params.get("business_name") or params.get("phone_number"):
+        return None
+    service = params.get("service") or ""
+    if use is not True and (params.get("kind") == "reservation" or service.lower() in RESERVATION_WORDS):
+        return None
+    regular = await find_regular(user_id, service)
+    if use is True:
+        return regular or {"missing": service or "that"}
+    # Without a number there's nothing to call first, so just search.
+    return regular if regular and regular.get("phone_number") else None
+
+
+def _digits(phone: str | None) -> str:
+    return "".join(c for c in phone or "" if c.isdigit())[-10:]
+
+
+def _same_place(place: dict, regular: dict) -> bool:
+    if (place.get("name") or "").lower().strip() == regular["business_name"].lower().strip():
+        return True
+    return bool(_digits(place.get("phone_number"))) and _digits(place.get("phone_number")) == _digits(regular["phone_number"])
+
+
+def _with_regular_time(tool: str, params: dict, regular: dict | None) -> dict:
+    """"Same as last time" with no time given means the time they usually go."""
+    if not regular or not regular.get("time"):
+        return params
+    if tool == "call_business" and not params.get("time") and not params.get("time_preference"):
+        return {**params, "time": regular["time"]}
+    if tool == "check_calendar" and not params.get("time_range") and not params.get("time"):
+        return {**params, "time_range": regular["time"]}
+    return params
+
+
 def _gate(tool: str, facts: dict) -> dict | None:
     """Returns an output that replaces running `tool`, when earlier steps make it pointless."""
+    if tool == "call_business" and (facts.get("regular") or {}).get("missing") and not facts.get("business_name"):
+        what = facts["regular"]["missing"]
+        return {"status": "skipped",
+                "message": f"I don't know your usual place for {what} yet, ask me to find one and I'll remember it"}
     if tool in ("call_business", "ask_business", "get_quotes") and facts.get("searched") and not facts.get("business_name"):
         return {"status": "skipped", "message": "No business was found to call"}
     if tool == "add_to_calendar" and "call_status" in facts:
@@ -72,7 +125,14 @@ def _learn(tool: str, output: dict, facts: dict) -> None:
     if tool == "search_places":
         facts["searched"] = True
         results = output.get("results") or []
-        if results:
+        regular = facts.get("regular")
+        if regular and regular.get("business_name"):
+            # Call the regular first, the places found are the backups.
+            facts["alternatives"] = [
+                {"name": r.get("name"), "phone_number": r.get("phone_number"), "address": r.get("address")}
+                for r in results if r.get("phone_number") and not _same_place(r, regular)
+            ]
+        elif results:
             top = results[0]
             facts.update(business_name=top.get("name"), phone_number=top.get("phone_number"),
                          address=top.get("address"))
@@ -122,6 +182,11 @@ async def execute_plan(
 ) -> dict[str, Any]:
     """Run steps from `start_at`. `approved` lets the call at `start_at` go ahead without asking again."""
     facts = dict(facts or {})
+    if start_at == 0 and "regular" not in facts:  # a resumed run keeps the business the user approved
+        facts["regular"] = await _regular_for(plan, user_id)
+        if facts["regular"] and facts["regular"].get("business_name"):
+            facts.update(business_name=facts["regular"]["business_name"],
+                         phone_number=facts["regular"]["phone_number"], address=facts["regular"]["address"])
     results: list[dict] = []
     paused_at = None
 
@@ -133,13 +198,15 @@ async def execute_plan(
         logger.info("Step %d: %s", position + 1, tool_name)
 
         # Facts learned from earlier steps beat the planner's guesses.
-        params = {**step.get("params", {}), **{k: v for k, v in facts.items() if v is not None},
+        params = {**_with_regular_time(tool_name, step.get("params", {}), facts.get("regular")),
+                  **{k: v for k, v in facts.items() if v is not None},
                   "user_id": user_id, "task_id": task_id, "step_position": position}
 
         if tool is None:
             output = {"status": "error", "message": f"Unknown tool '{step['tool']}'"}
         elif (gated := _gate(tool_name, facts)) is not None:
             output = gated
+            _learn(tool_name, output, facts)  # a skipped call means nothing to add to the calendar
         elif _needs_approval(tool_name) and not (approved and position == start_at):
             output = await preview(tool_name, params)
             _learn(tool_name, output, facts)
