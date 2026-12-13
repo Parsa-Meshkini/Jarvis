@@ -156,7 +156,7 @@ JARVIS_TEST_LITE=1 pytest      # SQLite and no Redis, to exercise the fallbacks
 
 Dashboard tests (Vitest + Testing Library): `cd frontend && npm test`.
 
-CI runs both backend modes, the dashboard tests and the dashboard build on every pull request.
+CI runs both backend modes, the dashboard tests and the dashboard build on every pull request. The Postgres + Redis run also fails if backend coverage drops below 85% (`pytest --cov=app` to see it locally).
 
 If the dashboard shows a blank page after editing frontend code, restart the dev server: `docker compose restart frontend`.
 
