@@ -43,9 +43,9 @@ async def test_commands_are_limited_per_account(client, monkeypatch):
 
     _, ada = await make_user(client)
     _, grace = await make_user(client, email="grace@example.com")
-    for _ in range(2):
-        assert (await client.post("/command", json={"user_input": "find coffee"}, headers=ada)).status_code == 202
-    blocked = await client.post("/command", json={"user_input": "find coffee"}, headers=ada)
+    for i in range(2):
+        assert (await client.post("/command", json={"user_input": f"find coffee {i}"}, headers=ada)).status_code == 202
+    blocked = await client.post("/command", json={"user_input": "find tea"}, headers=ada)
     assert blocked.status_code == 429
     assert "few minutes" in blocked.json()["detail"]
     assert (await client.post("/command", json={"user_input": "find coffee"}, headers=grace)).status_code == 202
