@@ -169,3 +169,20 @@ class User(Base):
             "google_connected": bool(self.google_refresh_token),
             "voice_id": self.voice_id,
         }
+
+
+class ScreenRule(Base):
+    """A caller the user always takes ("allow") or never takes ("block"), checked before screening."""
+
+    __tablename__ = "screen_rules"
+    __table_args__ = (UniqueConstraint("user_id", "phone", name="uq_screen_rules_user_phone"),)
+
+    id:         Mapped[uuid.UUID]  = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id:    Mapped[str]        = mapped_column(String(100), nullable=False, index=True)
+    phone:      Mapped[str]        = mapped_column(String(20), nullable=False)   # last 10 digits
+    action:     Mapped[str]        = mapped_column(String(10), nullable=False)   # "allow" | "block"
+    label:      Mapped[str | None] = mapped_column(String(100), nullable=True)
+    created_at: Mapped[datetime]   = mapped_column(DateTime, default=utcnow)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"rule_id": str(self.id), "phone": self.phone, "action": self.action, "label": self.label}

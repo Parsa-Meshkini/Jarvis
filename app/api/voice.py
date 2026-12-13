@@ -5,7 +5,8 @@ Hold for me:     /voice/outbound → /voice/hold-respond (loop) → conference,
                  then the user's leg: /voice/hold-connect → /voice/hold-accept
 Lower my bill:   /voice/outbound → /voice/hold-respond (loop) → /voice/booking-respond (loop),
                  and the same conference if the agent needs the account holder
-Inbound call:    /voice/incoming → /voice/inbound-respond (loop)
+Inbound call:    /voice/incoming → /voice/inbound-respond (loop), when the user calls
+Screened call:   /voice/incoming → /voice/screen-respond (loop), anyone else (app/services/screening.py)
 Call progress:   /voice/status-callback
 
 What Jarvis says on outbound calls lives in app/services/call_flow.py.
@@ -25,7 +26,7 @@ from app.agents.memory import build_user_context, find_user_by_phone
 from app.agents.prompts import INBOUND_PROMPT
 from app.core.config import settings
 from app.core.public_url import get_public_url
-from app.services import bill_flow, call_flow, hold_flow, voice_calls, voices
+from app.services import bill_flow, call_flow, hold_flow, screening, voice_calls, voices
 from app.services.auth_service import get_current_user
 from app.services.llm_service import LLMError, complete_chat
 
@@ -313,6 +314,8 @@ async def hold_user_status(cid: str, background: BackgroundTasks, form: dict = D
 @router.post("/incoming")
 async def incoming(form: dict = Depends(twilio_form)):
     user_id = await find_user_by_phone(form.get("From", ""))
+    if user_id is None and (owner := await screening.owner_id()):
+        return await _screen(form, owner)
     context = await build_user_context(user_id)
     call = await voice_calls.create_call(
         user_id=user_id, direction="inbound", purpose="chat", status="in-progress",
@@ -358,6 +361,64 @@ async def inbound_respond(cid: str, form: dict = Depends(twilio_form)):
 
     await voice_calls.update_call(cid, silences=0)
     await voice_calls.append_turn(cid, "assistant", reply)
+    return await _speak_and_listen(reply, action, call.get("voice"))
+
+
+# ── Call screening ────────────────────────────────────────────────────────────
+
+async def _screen(form: dict, owner: str) -> Response:
+    """Someone other than the user called: block, put through, or take a message."""
+    caller = form.get("From", "")
+    fields = {"user_id": owner, "direction": "inbound", "purpose": "screen", "call_sid": form.get("CallSid"),
+              "business_name": caller or "Unknown caller", "caller_number": caller}
+    rule = await screening.rule_for(owner, caller)
+
+    if rule == "block":
+        await voice_calls.create_call(**fields, status="blocked", summary="Blocked number, the call was rejected")
+        twiml = VoiceResponse()
+        twiml.reject()  # rejected calls aren't billed
+        return Response(str(twiml), media_type="application/xml")
+
+    phone = (await build_user_context(owner)).get("phone")
+    if rule == "allow" and phone:
+        await voice_calls.create_call(**fields, status="forwarded", summary="On your allow list, put straight through")
+        twiml = VoiceResponse()
+        twiml.say("One moment, putting you through.", voice=POLLY_VOICE)
+        twiml.dial(phone, caller_id=caller or None)
+        return Response(str(twiml), media_type="application/xml")
+
+    name = await screening.owner_name(owner)
+    call = await voice_calls.create_call(**fields, status="in-progress", owner_name=name, category="unknown",
+                                         voice=await voices.voice_for(owner))
+    line = screening.greeting(name)
+    await voice_calls.append_turn(call["call_id"], "assistant", line)
+    return await _speak_and_listen(line, f"/voice/screen-respond?cid={call['call_id']}", call.get("voice"))
+
+
+@router.post("/screen-respond")
+async def screen_respond(cid: str, form: dict = Depends(twilio_form)):
+    """Each turn of a screened call, until Jarvis has the message."""
+    call = await voice_calls.get_call(cid)
+    if call is None:
+        return _missing_call()
+    action = f"/voice/screen-respond?cid={cid}"
+    heard = (form.get("SpeechResult") or "").strip()
+
+    if not heard:
+        silences = call.get("silences", 0) + 1
+        await voice_calls.update_call(cid, silences=silences)
+        if silences >= MAX_SILENCES:
+            await voice_calls.update_call(cid, status="ended")
+            return await _speak_and_hang_up("I can't hear you, so I'll let you go. Goodbye!", call.get("voice"))
+        return await _speak_and_listen("Sorry, I didn't catch that. Who's calling, please?", action, call.get("voice"))
+
+    call = await voice_calls.append_turn(cid, "user", heard)
+    reply, patch, done = await screening.respond(call, heard)
+    await voice_calls.update_call(cid, silences=0, **patch)
+    await voice_calls.append_turn(cid, "assistant", reply)
+    if done:
+        await voice_calls.update_call(cid, status="screened")
+        return await _speak_and_hang_up(reply, call.get("voice"))
     return await _speak_and_listen(reply, action, call.get("voice"))
 
 

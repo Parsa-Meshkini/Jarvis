@@ -33,6 +33,9 @@ const STYLES = {
   offered:        ['text-ok', 'bg-ok', 'got an offer'],
   'no-offer':     ['text-ink-300', 'bg-ink-400', 'no offer'],
   verification:   ['text-warn', 'bg-warn', 'needs you to verify'],
+  screened:      ['text-ok', 'bg-ok', 'message taken'],
+  blocked:       ['text-ink-400', 'bg-ink-500', 'blocked'],
+  forwarded:     ['text-ok', 'bg-ok', 'put through'],
 }
 
 const LIVE = new Set([

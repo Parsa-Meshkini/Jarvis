@@ -46,6 +46,8 @@ Jarvis:  ✓ Search places     High Altitude Barbershop · ★ 5.0
 - A **live transcript** of every call, plus a short summary afterwards.
 - **Test mode**: while `TEST_BUSINESS_PHONE` is set, every call rings *your* phone instead of the business.
 
+**Answer your phone**, give out your Twilio number and Jarvis screens it: anyone who isn't you hears that it's an AI assistant, gets asked who's calling and why, and leaves a message. Calls are tagged (appointment, delivery, business, personal, likely spam), spam gets a polite goodbye, and the Calls tab shows the caller, reason and message. Numbers you allow are put straight through to your phone, blocked numbers are rejected.
+
 **Fit your day**, checks your Google Calendar before booking, adds confirmed bookings with free reminders, remembers your name, area and preferred times, and lets you pick Jarvis's voice. Type or speak commands.
 
 ## How it works
@@ -101,6 +103,12 @@ Every variable is described in [`.env.example`](.env.example). Never commit `.en
 4. For inbound calls (calling Jarvis yourself), point your Twilio number at the tunnel: `python scripts/update_twilio_webhook.py`.
 
 All Twilio webhooks verify Twilio's request signature.
+
+### Call screening
+
+Calls to your Twilio number from your own saved phone (Memory, *Phone*) reach Jarvis as your assistant. Every other caller is screened for the number's **owner**: the account whose email is `SCREENING_OWNER_EMAIL`, or the first account created when that's blank (the usual single-user setup). Screened calls, their transcript and the message show in the owner's Calls tab for 30 days. Set `CALL_SCREENING=false` to turn it off.
+
+Screening costs the inbound minutes of each call (they're usually under a minute; `MAX_SCREEN_TURNS` caps the conversation). Blocked numbers are rejected before answering, which Twilio doesn't bill. Allowed numbers are forwarded to your phone, which adds an outbound leg per minute.
 
 ### Costs
 
@@ -171,6 +179,7 @@ scripts/       Twilio helpers
 | POST | `/bookings/{id}/cancel`, `/bookings/{id}/reschedule` | Change a booking (via a call) |
 | GET / PUT | `/voices`, `/voices/selected` | Jarvis's call voice |
 | GET | `/voice/calls`, `/voice/calls/{id}` | Calls, live transcripts and summaries |
+| GET / POST / DELETE | `/screening`, `/screening/rules`, `/screening/rules/{id}` | Call screening allow and block list |
 | GET | `/integrations`, `/health` | What's configured; database and Redis status |
 
 ## Known limitations

@@ -61,6 +61,12 @@ class Settings(BaseSettings):
     # Twilio hard stop for a hold call, on top of MAX_HOLD_MINUTES: time for the
     # user to actually talk to the person once connected.
     MAX_CONNECTED_MINUTES: int = 60
+    # Call screening: unknown callers to the Twilio number get Jarvis, who takes a
+    # message for the number's owner. The owner is the account with this email,
+    # or the first account created when it's blank.
+    CALL_SCREENING: bool = True
+    SCREENING_OWNER_EMAIL: str = ""
+    MAX_SCREEN_TURNS: int = 4
 
     # ElevenLabs
     ELEVENLABS_API_KEY:  str = ""
