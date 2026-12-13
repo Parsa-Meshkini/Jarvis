@@ -1,6 +1,6 @@
-import { CalendarDays, MapPin, Repeat, UtensilsCrossed, X } from 'lucide-react'
+import { CalendarDays, MapPin, Repeat, StickyNote, UtensilsCrossed, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { cancelBooking, errorMessage, fetchBookings, rescheduleBooking, startRepeating, stopRepeating } from '../api'
+import { cancelBooking, errorMessage, fetchBookings, rescheduleBooking, saveBookingNotes, startRepeating, stopRepeating } from '../api'
 import CalendarFeed from './CalendarFeed'
 import { Spinner } from './StatusBadge'
 
@@ -22,6 +22,21 @@ function Booking({ booking, onStarted }) {
   const [error, setError] = useState('')
   const [repeats, setRepeats] = useState(booking.repeat_every_weeks)
 
+  const [notes, setNotes] = useState(booking.notes || '')
+  const [draft, setDraft] = useState(null) // null when not editing the note
+  const saveNotes = async (e) => {
+    e.preventDefault()
+    setBusy(true)
+    setError('')
+    try {
+      setNotes((await saveBookingNotes(booking.booking_id, draft)).notes || '')
+      setDraft(null)
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
   const [picking, setPicking] = useState(false)
   const [weeks, setWeeks] = useState(4)
 
@@ -74,6 +89,30 @@ function Booking({ booking, onStarted }) {
               <button type="button" className="text-ink-300 underline underline-offset-2 hover:text-ink-100"
                 disabled={busy} onClick={endSeries}>Stop repeating</button>
             </p>
+          )}
+          {draft === null ? (
+            notes ? (
+              <p className="mt-1 flex items-start gap-1 text-xs text-ink-300">
+                <StickyNote size={12} className="mt-0.5 shrink-0" /> <span className="min-w-0 break-words">{notes}</span>
+                <button type="button" className="ml-1 text-ink-400 underline underline-offset-2 hover:text-ink-100"
+                  onClick={() => setDraft(notes)}>Edit</button>
+              </p>
+            ) : (
+              <button type="button" className="mt-1 flex items-center gap-1 text-xs text-ink-400 hover:text-ink-200"
+                onClick={() => setDraft('')}>
+                <StickyNote size={12} /> Add a note
+              </button>
+            )
+          ) : (
+            <form onSubmit={saveNotes} className="mt-2 flex flex-wrap items-center gap-2">
+              <input className="input min-w-0 flex-1 py-1.5 text-xs" value={draft} maxLength={500} autoFocus
+                onChange={(e) => setDraft(e.target.value)} placeholder="e.g. bring my insurance card"
+                aria-label="Note for this booking" />
+              <button type="submit" className="btn-ghost px-3 py-1.5 text-xs" disabled={busy}>
+                {busy ? <Spinner /> : 'Save'}
+              </button>
+              <button type="button" className="btn-quiet px-2 text-xs" onClick={() => setDraft(null)}>Cancel</button>
+            </form>
           )}
           {!repeats && !picking && (
             <button type="button" className="mt-1 flex items-center gap-1 text-xs text-ink-400 hover:text-ink-200"

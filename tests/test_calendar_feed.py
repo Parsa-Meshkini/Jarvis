@@ -81,3 +81,33 @@ def test_long_lines_are_folded_without_splitting_characters():
     folded = calendar_feed._fold(line)
     assert all(len(part.encode()) <= 75 for part in folded.split("\r\n"))
     assert folded.replace("\r\n ", "") == line
+
+
+async def test_booking_notes_show_in_upcoming_and_the_feed(client):
+    user, headers = await make_user(client)
+    await _book(user["id"])
+    booking = (await client.get("/bookings", headers=headers)).json()[0]
+    assert booking["notes"] is None
+
+    res = await client.put(f"/bookings/{booking['booking_id']}/notes", json={"notes": "  Bring my insurance card  "},
+                           headers=headers)
+    assert res.status_code == 200 and res.json()["notes"] == "Bring my insurance card"
+    assert (await client.get("/bookings", headers=headers)).json()[0]["notes"] == "Bring my insurance card"
+
+    url = await _feed(client, headers)
+    body = (await client.get(url.replace("https://jarvis.example.test", ""))).text.replace("\r\n ", "")
+    assert "Note: Bring my insurance card" in body
+
+    # Empty clears it.
+    res = await client.put(f"/bookings/{booking['booking_id']}/notes", json={"notes": ""}, headers=headers)
+    assert res.json()["notes"] is None
+
+
+async def test_notes_are_your_own_and_short(client):
+    ada, ada_headers = await make_user(client)
+    _, grace = await make_user(client, email="grace@example.com")
+    await _book(ada["id"])
+    booking_id = (await client.get("/bookings", headers=ada_headers)).json()[0]["booking_id"]
+    assert (await client.put(f"/bookings/{booking_id}/notes", json={"notes": "hi"}, headers=grace)).status_code == 404
+    assert (await client.put(f"/bookings/{booking_id}/notes", json={"notes": "x" * 501},
+                             headers=ada_headers)).status_code == 422

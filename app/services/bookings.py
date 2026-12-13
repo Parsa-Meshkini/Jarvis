@@ -107,6 +107,17 @@ async def forget_regular(user_id: str, service: str) -> bool:
         return bool(matched)
 
 
+async def set_notes(user_id: str, booking_id: str, notes: str) -> Booking | None:
+    booking = await get_booking(user_id, booking_id)
+    if booking is None:
+        return None
+    async with AsyncSessionLocal() as db:
+        row = await db.get(Booking, booking.id)
+        row.notes = notes.strip() or None
+        await db.commit()
+    return await get_booking(user_id, booking_id)
+
+
 async def stop_repeating(user_id: str, booking_id: str) -> Booking | None:
     """End a repeating series: the booking and the rest of its series stop scheduling new ones."""
     booking = await get_booking(user_id, booking_id)

@@ -62,6 +62,8 @@ def _event(booking: Booking, stamp: str) -> list[str]:
     notes = [f"Booked by Jarvis for {booking.time}."]
     if booking.business_phone:
         notes.append(f"Phone: {booking.business_phone}")
+    if booking.notes:
+        notes.append(f"Note: {booking.notes}")
     lines = [
         "BEGIN:VEVENT",
         f"UID:{booking.id}@jarvis",

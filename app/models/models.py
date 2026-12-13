@@ -117,6 +117,8 @@ class Booking(Base):
     next_scheduled:    Mapped[bool]       = mapped_column(default=False)
     # False once the user tells Jarvis to forget this place as their regular.
     is_regular:        Mapped[bool]       = mapped_column(default=True)
+    # The user's own note, e.g. "bring my insurance card".
+    notes:             Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at:        Mapped[datetime]   = mapped_column(DateTime, default=utcnow)
     updated_at:        Mapped[datetime]   = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
@@ -134,6 +136,7 @@ class Booking(Base):
             "has_calendar_event": bool(self.calendar_event_id),
             "repeat_every_weeks": self.repeat_every_weeks,
             "task_id": self.task_id,
+            "notes": self.notes,
         }
 
 
