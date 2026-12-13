@@ -2,6 +2,7 @@
 from arq import cron
 from arq.connections import RedisSettings
 
+from app.core import heartbeat
 from app.core.config import settings
 from app.core.logging import setup_logging
 from app.database import init_db
@@ -41,14 +42,21 @@ async def stuck_tasks(ctx: dict) -> int:
     return await fail_stale_tasks()
 
 
+async def worker_heartbeat(ctx: dict) -> None:
+    """Every minute: tell the API this worker is alive and taking tasks."""
+    await heartbeat.beat()
+
+
 async def startup(ctx: dict) -> None:
     await init_db()
+    await heartbeat.beat()
 
 
 class WorkerSettings:
     functions = [run_agent_task]
     cron_jobs = [
         cron(repeat_bookings, hour={14}, minute={0}, run_at_startup=True),  # 14:00 UTC ≈ 9am Toronto
+        cron(worker_heartbeat, run_at_startup=True),  # each minute
         cron(morning_briefings),  # each minute; times are checked in settings.TIMEZONE
         cron(stuck_tasks, minute=set(range(0, 60, 5)), run_at_startup=True),
         cron(clean_audio, hour={8}, minute={30}, run_at_startup=True),  # 08:30 UTC, the quiet hours in Toronto

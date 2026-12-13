@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.agents.memory import delete_preference, get_all_preferences, save_preference
-from app.core import ratelimit
+from app.core import heartbeat, ratelimit
 from app.core.config import settings
 from app.core.public_url import get_public_url
 from app.database import get_db
@@ -56,8 +56,11 @@ async def command(
 
 
 async def _queue(request: Request, background: BackgroundTasks, task_id: str) -> None:
-    """Run a task on the worker, or in this process when the queue is unavailable."""
+    """Run a task on the worker, or in this process when the queue or the worker is down."""
     arq = getattr(request.app.state, "arq", None)
+    if arq is not None and await heartbeat.worker_alive() is False:
+        logger.warning("No worker heartbeat, running task %s in the API process", task_id)
+        arq = None
     if arq is not None:
         try:
             await arq.enqueue_job("run_agent_task", task_id)
