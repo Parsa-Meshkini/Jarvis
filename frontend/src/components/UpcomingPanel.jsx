@@ -1,6 +1,6 @@
 import { CalendarDays, MapPin, Repeat, UtensilsCrossed, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { cancelBooking, errorMessage, fetchBookings, rescheduleBooking, stopRepeating } from '../api'
+import { cancelBooking, errorMessage, fetchBookings, rescheduleBooking, startRepeating, stopRepeating } from '../api'
 import CalendarFeed from './CalendarFeed'
 import { Spinner } from './StatusBadge'
 
@@ -22,17 +22,23 @@ function Booking({ booking, onStarted }) {
   const [error, setError] = useState('')
   const [repeats, setRepeats] = useState(booking.repeat_every_weeks)
 
-  const endSeries = async () => {
+  const [picking, setPicking] = useState(false)
+  const [weeks, setWeeks] = useState(4)
+
+  const changeSeries = async (call) => {
     setBusy(true)
     setError('')
     try {
-      setRepeats((await stopRepeating(booking.booking_id)).repeat_every_weeks)
+      setRepeats((await call()).repeat_every_weeks)
+      setPicking(false)
     } catch (err) {
       setError(errorMessage(err))
     } finally {
       setBusy(false)
     }
   }
+  const endSeries = () => changeSeries(() => stopRepeating(booking.booking_id))
+  const startSeries = () => changeSeries(() => startRepeating(booking.booking_id, weeks))
   const Icon = booking.kind === 'reservation' ? UtensilsCrossed : CalendarDays
   const title = booking.kind === 'reservation' ? `Table for ${booking.party_size || 2}` : booking.service
 
@@ -68,6 +74,26 @@ function Booking({ booking, onStarted }) {
               <button type="button" className="text-ink-300 underline underline-offset-2 hover:text-ink-100"
                 disabled={busy} onClick={endSeries}>Stop repeating</button>
             </p>
+          )}
+          {!repeats && !picking && (
+            <button type="button" className="mt-1 flex items-center gap-1 text-xs text-ink-400 hover:text-ink-200"
+              onClick={() => setPicking(true)}>
+              <Repeat size={12} /> Repeat…
+            </button>
+          )}
+          {!repeats && picking && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-ink-300">
+              <label htmlFor={`repeat-${booking.booking_id}`}>Every</label>
+              <select id={`repeat-${booking.booking_id}`} className="input w-auto py-1.5 text-xs" value={weeks}
+                onChange={(e) => setWeeks(Number(e.target.value))}>
+                {[1, 2, 3, 4, 6, 8, 12, 26].map((n) => <option key={n} value={n}>{n} week{n > 1 ? 's' : ''}</option>)}
+              </select>
+              <button type="button" className="btn-ghost px-3 py-1.5 text-xs" disabled={busy} onClick={startSeries}>
+                {busy ? <Spinner /> : 'Save'}
+              </button>
+              <button type="button" className="btn-quiet px-2 text-xs" onClick={() => setPicking(false)}>Cancel</button>
+              <span className="w-full text-ink-500">Jarvis asks you before booking each next one.</span>
+            </div>
           )}
         </div>
         {!mode && (

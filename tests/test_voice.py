@@ -483,6 +483,37 @@ async def test_stop_repeating_only_your_own_bookings(client):
     assert (await client.post("/bookings/not-a-booking/stop-repeating", headers=grace)).status_code == 404
 
 
+async def test_make_an_existing_booking_repeat(client):
+    from datetime import date
+
+    user, headers = await make_user(client)
+    booking = await bookings.record_booking({"user_id": user["id"], "business_name": "Throne", "service": "haircut",
+                                             "date": "2026-12-15", "booked_time": "2pm"}, calendar_event_id=None)
+    assert await bookings.schedule_repeats(today=date(2027, 1, 6)) == []
+
+    res = await client.post(f"/bookings/{booking.id}/repeat", json={"every_weeks": 4}, headers=headers)
+    assert res.status_code == 200 and res.json()["repeat_every_weeks"] == 4
+    assert len(await bookings.schedule_repeats(today=date(2027, 1, 6))) == 1   # Jan 12 is a week away
+    # Changing the interval of a running series doesn't prepare the next one twice.
+    await client.post(f"/bookings/{booking.id}/repeat", json={"every_weeks": 4}, headers=headers)
+    assert await bookings.schedule_repeats(today=date(2027, 1, 7)) == []
+
+    # Stop, then start again.
+    await client.post(f"/bookings/{booking.id}/stop-repeating", headers=headers)
+    assert (await bookings.get_booking(user["id"], str(booking.id))).repeat_every_weeks is None
+
+
+async def test_repeat_needs_a_sensible_interval_and_your_own_booking(client):
+    ada, ada_headers = await make_user(client)
+    _, grace = await make_user(client, email="grace@example.com")
+    booking = await bookings.record_booking({"user_id": ada["id"], "business_name": "Throne", "service": "haircut",
+                                             "date": "2026-12-15", "booked_time": "2pm"}, calendar_event_id=None)
+    for weeks in (0, 53):
+        res = await client.post(f"/bookings/{booking.id}/repeat", json={"every_weeks": weeks}, headers=ada_headers)
+        assert res.status_code == 422
+    assert (await client.post(f"/bookings/{booking.id}/repeat", json={"every_weeks": 4}, headers=grace)).status_code == 404
+
+
 # ── Inbound, audio, helpers ───────────────────────────────────────────────────
 
 async def test_inbound_call_recognises_user_by_phone(client, signed, monkeypatch):
