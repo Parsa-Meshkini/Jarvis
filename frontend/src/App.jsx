@@ -1,10 +1,14 @@
+import { Suspense, lazy } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
-import AuthCallback from './pages/AuthCallback'
-import AuthPage from './pages/AuthPage'
-import Dashboard from './pages/Dashboard'
-import HomePage from './pages/HomePage'
-import OnboardingPage from './pages/OnboardingPage'
 import useAuthStore, { onboardedKey } from './store/authStore'
+
+// Each page is its own chunk: visitors don't download the dashboard, and the
+// dashboard doesn't download the landing page.
+const AuthCallback = lazy(() => import('./pages/AuthCallback'))
+const AuthPage = lazy(() => import('./pages/AuthPage'))
+const Dashboard = lazy(() => import('./pages/Dashboard'))
+const HomePage = lazy(() => import('./pages/HomePage'))
+const OnboardingPage = lazy(() => import('./pages/OnboardingPage'))
 
 function SignedIn({ children }) {
   const token = useAuthStore((s) => s.token)
@@ -22,15 +26,17 @@ function SignedOut({ children }) {
 export default function App() {
   return (
     <BrowserRouter>
-      <Routes>
-        <Route path="/" element={<HomePage />} />
-        <Route path="/login" element={<SignedOut><AuthPage mode="login" /></SignedOut>} />
-        <Route path="/signup" element={<SignedOut><AuthPage mode="signup" /></SignedOut>} />
-        <Route path="/auth/callback" element={<AuthCallback />} />
-        <Route path="/onboarding" element={<SignedIn><OnboardingPage /></SignedIn>} />
-        <Route path="/dashboard" element={<SignedIn><Dashboard /></SignedIn>} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
+      <Suspense fallback={<div className="min-h-screen bg-ink-950" />}>
+        <Routes>
+          <Route path="/" element={<HomePage />} />
+          <Route path="/login" element={<SignedOut><AuthPage mode="login" /></SignedOut>} />
+          <Route path="/signup" element={<SignedOut><AuthPage mode="signup" /></SignedOut>} />
+          <Route path="/auth/callback" element={<AuthCallback />} />
+          <Route path="/onboarding" element={<SignedIn><OnboardingPage /></SignedIn>} />
+          <Route path="/dashboard" element={<SignedIn><Dashboard /></SignedIn>} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </Suspense>
     </BrowserRouter>
   )
 }
