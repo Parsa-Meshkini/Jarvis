@@ -1,4 +1,4 @@
-import { FlaskConical, X } from 'lucide-react'
+import { FlaskConical, ShieldAlert, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { fetchIntegrations } from '../api'
 
@@ -7,18 +7,34 @@ const LABELS = { ai: 'AI planning', maps: 'Maps search', calendar: 'Calendar', c
 /** Tells the user which tools are running in simulated mode, so stub results are never mistaken for real ones. */
 export default function IntegrationNotice() {
   const [missing, setMissing] = useState([])
+  const [unsigned, setUnsigned] = useState(false)
   const [hidden, setHidden] = useState(() => sessionStorage.getItem('jarvis_hide_integrations') === '1')
 
   useEffect(() => {
     fetchIntegrations()
-      .then((flags) => setMissing(Object.keys(LABELS).filter((k) => !flags[k])))
+      .then((flags) => {
+        setMissing(Object.keys(LABELS).filter((k) => !flags[k]))
+        setUnsigned(flags.calls && flags.webhook_signatures === false)
+      })
       .catch(() => {})
   }, [])
 
-  if (hidden || !missing.length) return null
+  // Not dismissible: this one is a security problem, not a reminder.
+  const warning = unsigned && (
+    <p role="alert" className="flex items-start gap-3 rounded-xl border border-bad/30 bg-bad/5 px-4 py-3 text-sm text-ink-200">
+      <ShieldAlert size={16} className="mt-0.5 shrink-0 text-bad" />
+      <span>
+        Twilio signature checks are off (<code className="font-mono text-xs">VALIDATE_TWILIO_SIGNATURE=false</code>),
+        so anyone who finds your public URL can fake call events. Turn it back on unless you're testing.
+      </span>
+    </p>
+  )
+  if (hidden || !missing.length) return warning || null
   const aiMissing = missing.includes('ai')
 
   return (
+    <>
+    {warning}
     <div className={`flex items-start gap-3 rounded-xl border px-4 py-3 text-sm
       ${aiMissing ? 'border-bad/30 bg-bad/5' : 'border-warn/25 bg-warn/5'}`}>
       <FlaskConical size={16} className={`mt-0.5 shrink-0 ${aiMissing ? 'text-bad' : 'text-warn'}`} />
@@ -34,5 +50,6 @@ export default function IntegrationNotice() {
         <X size={16} />
       </button>
     </div>
+    </>
   )
 }

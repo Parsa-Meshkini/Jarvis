@@ -126,4 +126,5 @@ async def test_health_and_integrations(client, user):
     _, headers = user
     flags = (await client.get("/integrations", headers=headers)).json()
     assert flags == {"ai": False, "maps": False, "calendar": False, "calls": False,
-                     "real_business_calls": False, "voice": False, "call_approval": True, "google_sign_in": False}
+                     "real_business_calls": False, "voice": False, "call_approval": True, "google_sign_in": False,
+                     "webhook_signatures": True}

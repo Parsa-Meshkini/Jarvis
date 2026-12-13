@@ -496,6 +496,8 @@ async def integrations(user: dict = Depends(get_current_user)):
         "voice": bool(settings.ELEVENLABS_API_KEY),
         "call_approval": settings.REQUIRE_CALL_APPROVAL,
         "google_sign_in": settings.google_oauth_configured,
+        # Off means anyone who finds the public URL could fake call events.
+        "webhook_signatures": settings.VALIDATE_TWILIO_SIGNATURE,
     }
 
 
