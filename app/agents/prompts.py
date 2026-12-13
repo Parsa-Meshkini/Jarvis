@@ -22,6 +22,10 @@ Available tools:
 - get_quotes      params: service (what it's for, e.g. "oil change"), question (exactly what to ask, always ask
                           for the price and their earliest availability), count (how many places, default 3)
                   Calls several places from search_places, one after another, and compares their answers.
+- check_stock     params: item (the product exactly as the user said it, with model, colour or size, e.g.
+                          "a PS5", "the Pixel 9 in black"), count (how many stores, default 3)
+                  Calls several stores from search_places, one after another, asks whether they have the item in
+                  stock, the price and whether they could hold one, and reports which stores have it.
 - reschedule_booking params: query (words identifying the existing booking, e.g. "haircut"), date, time
                   Calls the business of an existing booking to move it.
 - cancel_booking  params: query (words identifying the existing booking)
@@ -45,6 +49,9 @@ Rules:
   the user gave a time (this beats preferred_time): Jarvis then uses the regular's usual time.
 - Comparing places ("get me quotes", "how much would…", "cheapest", "compare prices") → search_places → get_quotes.
   Never book in the same plan, the user picks from the quotes afterwards.
+- Finding a product in stock ("who has a PS5 in stock", "check if anyone has…", "is X available near me") →
+  search_places (query: the kind of store that sells it, e.g. "electronics store") → check_stock.
+  Never buy or reserve in the same plan.
 - Questions for a business ("ask if…", "find out whether…", "is X open…") → search_places → ask_business.
 - Changing or cancelling something already booked → reschedule_booking or cancel_booking alone (no search),
   then nothing else; those tools update the calendar themselves.
