@@ -6,6 +6,7 @@ import useAuthStore from '../store/authStore'
 
 // three.js only loads on this page, after the text has rendered.
 const JarvisOrb = lazy(() => import('../components/JarvisOrb'))
+const ScrollStory = lazy(() => import('../components/ScrollStory'))
 
 const DEMO_REQUEST = 'Book me a haircut tomorrow afternoon'
 const DEMO_STEPS = [
@@ -73,7 +74,7 @@ export default function HomePage() {
   const cta = signedIn ? '/dashboard' : '/signup'
 
   return (
-    <div className="relative overflow-x-hidden">
+    <div className="relative overflow-x-clip">
       <div aria-hidden className="pointer-events-none absolute -top-48 left-1/2 h-[40rem] w-[60rem] -translate-x-1/2 rounded-full bg-brand/15 blur-[140px]" />
 
       <nav className="relative mx-auto flex max-w-6xl items-center justify-between px-4 py-5 sm:px-6">
@@ -119,6 +120,10 @@ export default function HomePage() {
         </div>
         <div className="mt-14 animate-fade-up"><Demo /></div>
       </header>
+
+      <Suspense fallback={<div className="h-[100dvh]" />}>
+        <ScrollStory />
+      </Suspense>
 
       <section className="relative mx-auto max-w-6xl px-4 pb-24 sm:px-6" aria-labelledby="features">
         <h2 id="features" className="text-center font-display text-3xl font-bold text-ink-100">What Jarvis does</h2>
