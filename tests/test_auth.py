@@ -108,3 +108,58 @@ async def test_google_login_bounces_to_callback_host(client, monkeypatch):
     res = await client.get("/auth/google")
     assert res.status_code == 303
     assert res.headers["location"] == "https://abc.ngrok-free.app/auth/google"
+
+
+async def _google_callback(client, monkeypatch, token_response, profile=None, **params):
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_ID", "client-id")
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_SECRET", "client-secret")
+    monkeypatch.setattr(settings, "GOOGLE_REDIRECT_URI", "http://testserver/auth/google/callback")
+    start = await client.get("/auth/google")
+    state = parse_qs(urlparse(start.headers["location"]).query)["state"][0]
+    with respx.mock:
+        if isinstance(token_response, Exception):
+            respx.post("https://oauth2.googleapis.com/token").mock(side_effect=token_response)
+        else:
+            respx.post("https://oauth2.googleapis.com/token").mock(return_value=token_response)
+        respx.get("https://www.googleapis.com/oauth2/v2/userinfo").mock(
+            return_value=httpx.Response(200, json=profile or {}))
+        return await client.get("/auth/google/callback", params={"code": "abc", "state": state, **params})
+
+
+async def test_unverified_or_unconfirmed_google_emails_cannot_sign_in(client, monkeypatch):
+    # Someone who already has a password account with this email.
+    await make_user(client, email="ada@example.com")
+    tokens = httpx.Response(200, json={"access_token": "at"})
+    for profile in ({"email": "ada@example.com", "verified_email": False},
+                    {"email": "ada@example.com"},  # flag missing: not proof of ownership
+                    {"verified_email": True}):
+        res = await _google_callback(client, monkeypatch, tokens, profile)
+        assert "error=no_email" in res.text and "token=" not in res.text
+
+
+async def test_verified_google_email_signs_in_to_the_existing_account(client, monkeypatch):
+    user, _ = await make_user(client, email="ada@example.com")
+    res = await _google_callback(client, monkeypatch, httpx.Response(200, json={"access_token": "at"}),
+                                 {"email": "ada@example.com", "verified_email": True})
+    assert "/auth/callback#token=" in res.text and "new=0" in res.text
+
+
+async def test_google_callback_errors(client, monkeypatch):
+    # The user said no on Google's screen.
+    res = await client.get("/auth/google/callback", params={"error": "access_denied"})
+    assert "error=access_denied" in res.text
+    # Google wouldn't swap the code for a token.
+    res = await _google_callback(client, monkeypatch, httpx.Response(400, json={"error": "invalid_grant"}))
+    assert "error=token_failed" in res.text
+    # Google unreachable.
+    res = await _google_callback(client, monkeypatch, httpx.ConnectError("down"))
+    assert "error=google_unreachable" in res.text
+
+
+async def test_google_callback_without_a_code(client, monkeypatch):
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_ID", "client-id")
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_SECRET", "client-secret")
+    monkeypatch.setattr(settings, "GOOGLE_REDIRECT_URI", "http://testserver/auth/google/callback")
+    start = await client.get("/auth/google")
+    state = parse_qs(urlparse(start.headers["location"]).query)["state"][0]
+    assert "error=no_code" in (await client.get("/auth/google/callback", params={"state": state})).text
