@@ -12,9 +12,11 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Any
 
+from sqlalchemy import select
+
 from app.core.config import settings
 from app.database import AsyncSessionLocal
-from app.models import User
+from app.models import Booking, User
 from app.tools.timeparse import parse_date, parse_time, time_window, tz
 
 logger = logging.getLogger(__name__)
@@ -71,6 +73,31 @@ def _event_bounds(event: dict) -> tuple[datetime, datetime]:
     return parse(event["start"]), parse(event["end"])
 
 
+async def _booked_slots(user_id: str | None, day, window_start: datetime, window_end: datetime,
+                        with_events: bool, skip_id: str | None) -> list[dict]:
+    """Jarvis's own confirmed bookings that overlap the window, as busy slots.
+
+    With a calendar connected, bookings that already have an event there are skipped
+    (`with_events=False`) so they aren't counted twice.
+    """
+    if not user_id:
+        return []
+    async with AsyncSessionLocal() as db:
+        rows = (await db.execute(select(Booking).where(
+            Booking.user_id == str(user_id), Booking.status == "confirmed", Booking.date == day.isoformat(),
+        ))).scalars().all()
+    busy = []
+    for booking in rows:
+        if str(booking.id) == str(skip_id or "") or (booking.calendar_event_id and not with_events):
+            continue
+        start = datetime.combine(day, parse_time(booking.time), tzinfo=tz())
+        end = start + timedelta(minutes=90 if booking.kind == "reservation" else 60)
+        if start < window_end and end > window_start:
+            busy.append({"title": f"{booking.service.capitalize()} at {booking.business_name}",
+                         "start": start.isoformat(), "end": end.isoformat(), "source": "jarvis"})
+    return busy
+
+
 async def check_calendar(params: dict) -> dict:
     window_label = params.get("time_range") or params.get("time") or params.get("time_preference") or ""
     try:
@@ -84,10 +111,15 @@ async def check_calendar(params: dict) -> dict:
 
     calendar = await _calendar(params.get("user_id"))
     if calendar is None:
+        # No calendar to read, but Jarvis knows what it booked itself.
+        booked = await _booked_slots(params.get("user_id"), day, window_start, window_end,
+                                     with_events=True, skip_id=params.get("booking_id"))
+        message = (f"{len(booked)} Jarvis booking(s) during {window_text}" if booked
+                   else f"Assumed free on {window_text}, connect Google Calendar for real availability")
         return {
-            "status": "success", "simulated": True, "available": True,
-            "date": day.isoformat(), "time_range": window_label or "day", "busy_slots": [],
-            "message": f"Assumed free on {window_text}, connect Google Calendar for real availability",
+            "status": "success", "simulated": True, "available": not booked,
+            "date": day.isoformat(), "time_range": window_label or "day", "busy_slots": booked,
+            "message": message,
         }
 
     service, calendar_id, source = calendar
@@ -111,6 +143,8 @@ async def check_calendar(params: dict) -> dict:
             continue
         start, end = _event_bounds(event)
         busy.append({"title": event.get("summary", "Busy"), "start": start.isoformat(), "end": end.isoformat()})
+    busy += await _booked_slots(params.get("user_id"), day, window_start, window_end,
+                                with_events=False, skip_id=params.get("booking_id"))
 
     return {
         "status": "success",
