@@ -118,6 +118,9 @@ class Settings(BaseSettings):
     @cached_property
     def jwt_secret(self) -> str:
         if self.SECRET_KEY:
+            if len(self.SECRET_KEY.encode()) < 32:
+                logger.warning("SECRET_KEY is shorter than 32 bytes, which is weak for signing sign-in tokens. "
+                               "Generate a new one (see .env.example).")
             return self.SECRET_KEY
         logger.warning(
             "SECRET_KEY is not set, using a random key. Sessions will not survive a restart."

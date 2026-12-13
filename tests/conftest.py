@@ -16,7 +16,7 @@ os.environ.update({
     "DATABASE_URL": "sqlite+aiosqlite:///./.pytest_jarvis.db" if LITE
                     else os.getenv("TEST_DATABASE_URL", "postgresql+asyncpg://jarvis:jarvis@localhost:5432/jarvis_test"),
     "REDIS_URL": "redis://localhost:1" if LITE else os.getenv("TEST_REDIS_URL", "redis://localhost:6379/15"),
-    "SECRET_KEY": "test-secret-key",
+    "SECRET_KEY": "test-secret-key-that-is-long-enough-for-hs256",
     "PUBLIC_URL": "https://jarvis.example.test",
     "FRONTEND_URL": "http://localhost:3000",
     "TIMEZONE": "America/Toronto",
