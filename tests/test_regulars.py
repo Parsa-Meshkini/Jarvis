@@ -61,3 +61,20 @@ async def test_forgetting_a_regular_keeps_the_bookings(client):
     # Booking somewhere again makes it a regular again.
     await _book(user["id"], "Throne Barbers", day="2026-12-01")
     assert (await bookings.find_regular(user["id"], "haircut"))["business_name"] == "Throne Barbers"
+
+
+async def test_regulars_api_lists_and_forgets(client):
+    user, headers = await make_user(client)
+    _, bob = await make_user(client, name="Bob", email="bob@example.com")
+    await _book(user["id"], "High Altitude Barbershop")
+
+    regulars = (await client.get("/regulars", headers=headers)).json()
+    assert [(r["service"], r["business_name"], r["time"]) for r in regulars] == [
+        ("haircut", "High Altitude Barbershop", "2pm")]
+    assert (await client.get("/regulars", headers=bob)).json() == []
+    assert (await client.delete("/regulars/haircut", headers=bob)).status_code == 404
+
+    assert (await client.delete("/regulars/haircut", headers=headers)).status_code == 200
+    assert (await client.get("/regulars", headers=headers)).json() == []
+    assert (await client.delete("/regulars/haircut", headers=headers)).status_code == 404
+    assert (await client.get("/regulars")).status_code == 401
