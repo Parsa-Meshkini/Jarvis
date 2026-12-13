@@ -70,13 +70,14 @@ async def test_search_uses_places_api_new(monkeypatch):
                 "id": "p1", "displayName": {"text": "Throne Barbershop"}, "formattedAddress": "1 Queen St",
                 "rating": 4.8, "userRatingCount": 300, "internationalPhoneNumber": "+1 416-555-0100",
                 "currentOpeningHours": {"openNow": True}, "googleMapsUri": "https://maps.google.com/?cid=1",
+                "location": {"latitude": 43.65, "longitude": -79.38},
             }]}))
         result = await search_places({"query": "barber", "location": "Toronto"})
     assert route.calls[0].request.headers["X-Goog-Api-Key"] == "key"
     assert result["top_pick"] == {
         "name": "Throne Barbershop", "address": "1 Queen St", "rating": 4.8, "reviews": 300,
         "phone_number": "+1 416-555-0100", "open_now": True, "maps_url": "https://maps.google.com/?cid=1",
-        "place_id": "p1",
+        "place_id": "p1", "location": {"lat": 43.65, "lng": -79.38},
     }
 
 
