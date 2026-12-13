@@ -1,0 +1,46 @@
+# Changelog
+
+What changed, newest first. Each line links to the pull request with the details.
+
+## 2026-12-13
+
+### New for you
+- **Hang up** a live call from the dashboard; Jarvis doesn't move on to the next place ([#27](https://github.com/Parsa-Meshkini/Jarvis/pull/27))
+- **Calls approved at night go out in the morning** instead of being skipped, with a Don't call button until then ([#42](https://github.com/Parsa-Meshkini/Jarvis/pull/42)), and the morning briefing mentions them ([#44](https://github.com/Parsa-Meshkini/Jarvis/pull/44))
+- **Subscribe to your bookings** in any calendar app with a private `.ics` link ([#25](https://github.com/Parsa-Meshkini/Jarvis/pull/25))
+- **Search your requests** and page back through older ones ([#32](https://github.com/Parsa-Meshkini/Jarvis/pull/32))
+- **Try again** on failed or partly done tasks ([#28](https://github.com/Parsa-Meshkini/Jarvis/pull/28))
+- **Download your data or delete your account** from the Memory tab ([#22](https://github.com/Parsa-Meshkini/Jarvis/pull/22))
+- Call history stays for 30 days instead of 24 hours ([#24](https://github.com/Parsa-Meshkini/Jarvis/pull/24))
+
+### Smarter calling
+- Only calls businesses between 8am and 9pm, and tries places that are open first ([#35](https://github.com/Parsa-Meshkini/Jarvis/pull/35))
+- Won't double-book you over something it booked itself when Google Calendar isn't connected ([#41](https://github.com/Parsa-Meshkini/Jarvis/pull/41))
+- A double click doesn't create two tasks (and two calls) ([#46](https://github.com/Parsa-Meshkini/Jarvis/pull/46))
+
+### Limits that protect your bills
+- Daily cap on real calls to businesses per account ([#26](https://github.com/Parsa-Meshkini/Jarvis/pull/26))
+- Request, sign-in and sign-up rate limits ([#21](https://github.com/Parsa-Meshkini/Jarvis/pull/21), [#29](https://github.com/Parsa-Meshkini/Jarvis/pull/29))
+- A number that keeps calling the screening line is rejected ([#47](https://github.com/Parsa-Meshkini/Jarvis/pull/47))
+
+### Security and privacy
+- Deleted accounts' sign-in tokens stop working everywhere ([#23](https://github.com/Parsa-Meshkini/Jarvis/pull/23))
+- Security headers on every response ([#30](https://github.com/Parsa-Meshkini/Jarvis/pull/30))
+- Secret URL parts (calendar link, Google sign-in code) kept out of the logs ([#43](https://github.com/Parsa-Meshkini/Jarvis/pull/43))
+- Cached call audio, which can include names and numbers, is deleted after a week unused ([#31](https://github.com/Parsa-Meshkini/Jarvis/pull/31))
+
+### Reliability
+- Tasks left stuck by a restart are marked failed so they can be retried ([#34](https://github.com/Parsa-Meshkini/Jarvis/pull/34))
+- Tasks still run when the background worker is down ([#37](https://github.com/Parsa-Meshkini/Jarvis/pull/37)), and the dashboard says so ([#39](https://github.com/Parsa-Meshkini/Jarvis/pull/39))
+- CI runs the tests against Postgres and Redis as well as SQLite ([#38](https://github.com/Parsa-Meshkini/Jarvis/pull/38))
+
+### Polish
+- Pages load as separate chunks: a smaller first download ([#45](https://github.com/Parsa-Meshkini/Jarvis/pull/45))
+- Home page accessibility and SEO to 100 in Lighthouse ([#40](https://github.com/Parsa-Meshkini/Jarvis/pull/40))
+- "Good evening" after midnight ([#33](https://github.com/Parsa-Meshkini/Jarvis/pull/33))
+- Every setting documented in `.env.example` ([#36](https://github.com/Parsa-Meshkini/Jarvis/pull/36))
+
+## Earlier
+
+- Morning briefing call ([#20](https://github.com/Parsa-Meshkini/Jarvis/pull/20)), lower my bills ([#19](https://github.com/Parsa-Meshkini/Jarvis/pull/19)), plan my Saturday ([#18](https://github.com/Parsa-Meshkini/Jarvis/pull/18)), call screening ([#17](https://github.com/Parsa-Meshkini/Jarvis/pull/17)), hold for me ([#16](https://github.com/Parsa-Meshkini/Jarvis/pull/16)), learn your regulars ([#15](https://github.com/Parsa-Meshkini/Jarvis/pull/15)), stock checker ([#14](https://github.com/Parsa-Meshkini/Jarvis/pull/14))
+- Cleanup and redesign ([#1](https://github.com/Parsa-Meshkini/Jarvis/pull/1)), CI ([#3](https://github.com/Parsa-Meshkini/Jarvis/pull/3))
