@@ -1,4 +1,9 @@
 """Regulars: the places a user keeps booking, remembered per service."""
+import pytest
+
+import app.agents.executor as executor
+from app.agents.executor import execute_plan
+from app.core.config import settings
 from app.services import bookings
 from tests.conftest import make_user
 
@@ -95,3 +100,115 @@ async def test_planner_is_told_about_regulars(client, monkeypatch):
     await planner.plan_task("book my usual haircut", user["id"])
     assert '"haircut": "High Altitude Barbershop, usually 10am"' in calls[0]
     assert "use_regular" in planner.PLANNER_PROMPT
+
+
+# ── Calling the regular first ─────────────────────────────────────────────────
+
+BOOK_HAIRCUT = {"steps": [
+    {"tool": "search_places", "params": {"query": "barber"}},
+    {"tool": "check_calendar", "params": {"date": "2026-12-15", "time_range": "afternoon"}},
+    {"tool": "call_business", "params": {"service": "haircut", "date": "2026-12-15", "time": "afternoon"}},
+    {"tool": "add_to_calendar", "params": {}},
+]}
+
+USUAL_HAIRCUT = {"steps": [
+    {"tool": "check_calendar", "params": {"date": "2026-12-15"}},
+    {"tool": "call_business", "params": {"service": "haircut", "date": "2026-12-15", "use_regular": True}},
+    {"tool": "add_to_calendar", "params": {}},
+]}
+
+
+@pytest.fixture
+def places(monkeypatch):
+    """search_places finds two barbers with numbers, one of them the user's regular."""
+    async def search(params):
+        found = [{"name": "Throne Barbers", "phone_number": "+14165550111", "address": "9 King St"},
+                 {"name": "High Altitude Barbershop", "phone_number": "+1 (416) 555-0100", "address": "1 Main St"},
+                 {"name": "Fade Factory", "phone_number": "+14165550122", "address": "5 Bay St"}]
+        return {"status": "success", "results": found, "top_pick": found[0]}
+    monkeypatch.setitem(executor.TOOLS, "search_places", search)
+
+
+async def test_booking_calls_the_regular_first_and_keeps_search_as_backup(client, places):
+    user, _ = await make_user(client)
+    await _book(user["id"], "High Altitude Barbershop")
+
+    result = await execute_plan(BOOK_HAIRCUT, user_id=user["id"])
+    call = result["results"][2]["output"]
+    assert call["business"] == "High Altitude Barbershop" and call["simulated"]
+    assert result["facts"]["phone_number"] == "+14165550100"
+    # The regular isn't listed twice, the other places are the fallbacks.
+    assert [a["name"] for a in result["facts"]["alternatives"]] == ["Throne Barbers", "Fade Factory"]
+
+
+async def test_without_a_regular_the_top_search_result_is_called(client, places):
+    user, _ = await make_user(client)
+    result = await execute_plan(BOOK_HAIRCUT, user_id=user["id"])
+    assert result["results"][2]["output"]["business"] == "Throne Barbers"
+
+
+async def test_usual_rebooks_the_regular_at_the_usual_time_without_searching(client):
+    user, _ = await make_user(client)
+    await _book(user["id"], "High Altitude Barbershop", time="10am")
+
+    result = await execute_plan(USUAL_HAIRCUT, user_id=user["id"])
+    assert [r["status"] for r in result["results"]] == ["completed", "completed", "completed"]
+    calendar, call, _ = (r["output"] for r in result["results"])
+    assert calendar["time_range"] == "10am"
+    assert call["business"] == "High Altitude Barbershop" and call["booked_time"] == "10am"
+    assert "book a haircut on Tue Dec 15, 10am" in call["message"]
+
+
+async def test_usual_with_a_time_keeps_the_time_given(client):
+    user, _ = await make_user(client)
+    await _book(user["id"], "High Altitude Barbershop", time="10am")
+    plan = {"steps": [{"tool": "call_business", "params": {"service": "haircut", "date": "2026-12-15",
+                                                           "time": "4pm", "use_regular": True}}]}
+    call = (await execute_plan(plan, user_id=user["id"]))["results"][0]["output"]
+    assert call["business"] == "High Altitude Barbershop" and call["booked_time"] == "4pm"
+
+
+async def test_usual_without_a_regular_says_so_and_books_nothing(client):
+    user, _ = await make_user(client)
+    result = await execute_plan(USUAL_HAIRCUT, user_id=user["id"])
+    assert [r["status"] for r in result["results"]] == ["completed", "skipped", "skipped"]
+    assert "don't know your usual place for haircut" in result["results"][1]["output"]["message"]
+
+
+async def test_regular_is_not_used_when_the_plan_names_a_business_or_opts_out(client, places):
+    user, _ = await make_user(client)
+    await _book(user["id"], "High Altitude Barbershop")
+
+    named = {"steps": [{"tool": "call_business", "params": {"service": "haircut", "business_name": "Throne Barbers",
+                                                            "phone_number": "+14165550111"}}]}
+    assert (await execute_plan(named, user_id=user["id"]))["results"][0]["output"]["business"] == "Throne Barbers"
+
+    opt_out = {"steps": [BOOK_HAIRCUT["steps"][0], {"tool": "call_business",
+                                                    "params": {"service": "haircut", "use_regular": False}}]}
+    assert (await execute_plan(opt_out, user_id=user["id"]))["results"][1]["output"]["business"] == "Throne Barbers"
+
+
+async def test_restaurant_tables_only_use_the_regular_when_asked(client, places):
+    user, _ = await make_user(client)
+    await _book(user["id"], "Pai", service="table", kind="reservation", party_size=2)
+
+    dinner = {"steps": [BOOK_HAIRCUT["steps"][0], {"tool": "call_business", "params": {"service": "table"}}]}
+    assert (await execute_plan(dinner, user_id=user["id"]))["results"][1]["output"]["business"] == "Throne Barbers"
+
+    usual = {"steps": [{"tool": "call_business", "params": {"service": "table", "use_regular": True}}]}
+    assert (await execute_plan(usual, user_id=user["id"]))["results"][0]["output"]["business"] == "Pai"
+
+
+async def test_approval_card_names_the_regular(client, places, monkeypatch):
+    for key, value in {"TWILIO_ACCOUNT_SID": "AC1", "TWILIO_AUTH_TOKEN": "token", "TWILIO_PHONE_NUMBER": "+15550001111",
+                       "TEST_BUSINESS_PHONE": "+15559998888"}.items():
+        monkeypatch.setattr(settings, key, value)
+    user, _ = await make_user(client)
+    await _book(user["id"], "High Altitude Barbershop")
+
+    paused = await execute_plan(BOOK_HAIRCUT, user_id=user["id"])
+    assert paused["status"] == "awaiting_approval"
+    card = paused["results"][2]["output"]
+    assert card["regular"] is True
+    assert card["message"] == "Call your regular, High Altitude Barbershop, to book a haircut on Tue Dec 15, afternoon"
+    assert card["alternatives"] == ["Throne Barbers", "Fade Factory"][: settings.MAX_CALL_ATTEMPTS - 1]
