@@ -18,6 +18,7 @@ from app.tools.timeparse import friendly_time, parse_date
 
 logger = logging.getLogger(__name__)
 
+RESERVATION_WORDS = {"table", "reservation", "dinner", "lunch", "brunch", "breakfast"}
 CALL_TOOLS = ("call_business", "ask_business", "reschedule_booking", "cancel_booking")
 
 
@@ -91,7 +92,10 @@ async def prepare(tool: str, params: dict) -> dict:
             if not question:
                 return {"status": "error", "message": "No question to ask"}
             return {**fields, "purpose": "inquire", "question": question, "alternatives": []}
-        kind = "reservation" if party or params.get("kind") == "reservation" else "appointment"
+        service = (params.get("service") or "").lower()
+        # Only restaurant tables are reservations — the planner sometimes adds party_size to haircuts.
+        kind = "reservation" if params.get("kind") == "reservation" or service in RESERVATION_WORDS else "appointment"
+        party = party if kind == "reservation" else None
         return {
             **fields,
             "purpose": "book",

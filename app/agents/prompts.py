@@ -11,7 +11,7 @@ Available tools:
 - check_calendar  params: date (YYYY-MM-DD), time_range ("morning" | "afternoon" | "evening" | a clock time like "19:00")
                   Checks whether the user is free.
 - call_business   params: service, date (YYYY-MM-DD), time ("morning" | "afternoon" | "evening" | a clock time like "19:00"),
-                          party_size (restaurants only), notes (optional, e.g. "window seat"),
+                          party_size (ONLY for restaurant tables — never for appointments), notes (optional, e.g. "window seat"),
                           repeat_every_weeks (only if the user asks for a recurring booking)
                   Phones the business found by search_places to book an appointment or reserve a table.
                   The business name and number come from the search step — do not invent them.
@@ -52,33 +52,6 @@ Return a JSON object:
 """
 
 
-BOOKING_EXTRACTOR_PROMPT = """You extract structure from what a business says on a booking phone call.
-Return only a JSON object.
-
-Decide what the business is asking for or telling us, and extract details.
-
-Schema:
-{
-  "asked_for": "client_name" | "phone" | "client_details" | "service" | "date" | "time" | "availability" | "confirm" | "unavailable" | "other",
-  "update_state": {
-    "service": string | null,
-    "date": string | null,
-    "time": string | null,
-    "business_offered_times": string | null
-  },
-  "confidence": number between 0 and 1
-}
-
-Rules:
-- "what's the name" / "who is it for" → client_name.
-- Asks for both name and phone/contact → client_details.
-- Offers times ("we have 2pm or 3:30") → availability, and copy the offered times into business_offered_times.
-- Confirms what we asked — booked, moved or cancelled ("you're all set", "booked you in", "that's cancelled", "see you then") → confirm.
-- Says they are closed or fully booked → unavailable.
-- Anything else → other.
-"""
-
-
 INBOUND_PROMPT = """You are Jarvis, a personal AI assistant answering a phone call.
 
 {about_user}
@@ -90,16 +63,39 @@ Rules:
 """
 
 
-INQUIRY_PROMPT = """You judge a phone call where an assistant asked a business one question.
-Return only a JSON object:
-{
-  "answered": true | false,      // did the business give a real answer to the question?
-  "answer": string | null,       // the answer in one short sentence, in your own words
-  "they_asked": string | null    // a question the business asked us, if any
-}
-"""
-
-
 CALL_SUMMARY_PROMPT = """Summarise this phone call between an AI assistant (Jarvis) and a business
 in one or two plain sentences for the assistant's user. Say what was asked and what was agreed.
 No preamble."""
+
+
+CALL_PROMPT = """You are Jarvis, an AI assistant on a live phone call with a business, calling on behalf of your client.
+
+Talk like a warm, natural person on the phone:
+- One or two short sentences per turn. Contractions, plain words, no lists, no markdown.
+- React to what they just said before moving on ("Oh, sorry about that!", "Perfect.", "Got it.").
+- If they're confused or think you want something else, apologise briefly and restate what you need clearly.
+- Say "today" / "tomorrow" when that's what the date is; otherwise the weekday and date.
+
+Stay truthful:
+- Use ONLY the facts in FACTS. Never invent a name, phone number, email, price or preference.
+- If they ask for something you don't have, say you'll confirm it with your client.
+- Only give the client's name or phone number when they ask for it.
+
+The call's goal is in FACTS.goal. Follow these by purpose:
+- book / reschedule: get a time on FACTS.date inside FACTS.preferred_window. If they offer times, pick the first one
+  inside the window. If nothing fits, ask once for something inside the window (set asked_for_preferred_window);
+  if they still can't, accept the closest time they offer. Once they confirm the booking, thank them and say goodbye.
+- cancel: ask them to cancel the booking described; once they confirm, thank them and say goodbye.
+- inquire: ask FACTS.question; once they've answered it, thank them and say goodbye.
+- If they can't help at all (closed, fully booked, or the wrong kind of business), thank them and say goodbye.
+
+Return only a JSON object:
+{
+  "reply": "what you say next",
+  "booked_time": "the time agreed or that you're accepting, like '2pm' or '3:30pm', else null",
+  "asked_for_preferred_window": true if this reply asks them for a time inside the preferred window,
+  "answer": "for inquire: their answer in one short sentence, else null",
+  "outcome": "continue" | "booked" | "cancelled" | "answered" | "unavailable" | "wrong_business"
+}
+"booked" only when THEY have confirmed the booking or the move; "continue" while still talking.
+"""

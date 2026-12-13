@@ -6,28 +6,30 @@ A call has a purpose:
   cancel      — cancel an existing booking
   inquire     — ask one question and report the answer
 
-Replies to businesses are deterministic wherever possible (an LLM only classifies
-what the business said), so Jarvis never invents names, numbers or times.
+The model writes each reply from the whole conversation so Jarvis sounds like a person
+and can recover when it's misunderstood; it only gets the facts below, and the rules
+that matter (time window, never booking without a time, outcomes) are enforced in code.
 """
 import json
 import logging
+import re
 
 from app.agents.memory import build_user_context
-from app.agents.prompts import BOOKING_EXTRACTOR_PROMPT, CALL_SUMMARY_PROMPT, INQUIRY_PROMPT
+from app.agents.prompts import CALL_PROMPT, CALL_SUMMARY_PROMPT
 from app.core.config import settings
 from app.services import bookings, voice_calls
 from app.services.llm_service import LLMError, complete_chat, complete_json
 from app.services.task_runner import finish_call, note_call_progress
 from app.tools.calendar_tool import add_to_calendar, check_calendar, delete_event, move_event
-from app.tools.timeparse import DAY_PARTS, find_offered_time, parse_date, parse_time, time_window
+from app.tools.timeparse import DAY_PARTS, find_offered_time, friendly_time, now, parse_date, parse_time, time_window
 
 logger = logging.getLogger(__name__)
 
-GOODBYE = "Perfect, thank you so much. Have a great day — goodbye!"
 # Fields that carry over when Jarvis moves on to the next business.
 CARRY_OVER = ("user_id", "task_id", "step_position", "purpose", "kind", "party_size", "service", "notes",
               "date", "time", "repeat_every_weeks", "series_id")
 RETRYABLE = {"unavailable", "no-answer", "busy", "failed", "ended"}
+CONFIRM_WORDS = re.compile(r"\b(booked|all set|confirmed|you're in|youre in|got you|put you down|see you)\b", re.IGNORECASE)
 
 
 # ── Wording ───────────────────────────────────────────────────────────────────
@@ -37,6 +39,11 @@ def spoken_date(value: str | None) -> str:
         day = parse_date(value)
     except ValueError:
         return value or "tomorrow"
+    delta = (day - now().date()).days
+    if delta == 0:
+        return "today"
+    if delta == 1:
+        return "tomorrow"
     return day.strftime("%A, %B ") + str(day.day)
 
 
@@ -52,6 +59,11 @@ def _when(time_text: str | None) -> str:
     return f"in the {text}" if text.lower() in DAY_PARTS else f"around {text}"
 
 
+def _window_text(wanted: str) -> str:
+    start, end = time_window(wanted)
+    return f"{spoken_clock(start)} to {spoken_clock(end)}"
+
+
 def fits_window(offered: str, wanted: str) -> bool:
     """Whether an offered time (e.g. '6pm') falls inside the window the user asked for."""
     if not wanted:
@@ -60,141 +72,124 @@ def fits_window(offered: str, wanted: str) -> bool:
     return start <= parse_time(offered) <= end
 
 
+def _what(call: dict) -> str:
+    if call.get("kind") == "reservation":
+        return f"a table for {call.get('party_size') or 2}"
+    return f"a {call.get('service') or 'appointment'}"
+
+
 def opening(call: dict) -> str:
-    who = f"my client {call['client_name']}" if call.get("client_name") else "a client"
-    hello = f"Hi, this is Jarvis, an AI assistant calling on behalf of {who}."
+    client = call.get("client_name")
+    hello = f"Hi there! I'm Jarvis, an AI assistant calling for my client{', ' + client if client else ''}."
     day = spoken_date(call.get("date"))
     purpose = call.get("purpose", "book")
     if purpose == "inquire":
-        return f"{hello} I have a quick question: {call['question']}"
+        return f"{hello} I just had a quick question — {call['question']}"
     if purpose == "cancel":
-        return (f"{hello} I'm calling to cancel a {call['service']} booked for "
+        return (f"{hello} I'm calling to cancel {_what(call)} that's booked for "
                 f"{spoken_date(call.get('original_date'))} at {call.get('original_time')}.")
     if purpose == "reschedule":
-        return (f"{hello} There's a {call['service']} booked for {spoken_date(call.get('original_date'))} "
-                f"at {call.get('original_time')} that we need to move. Do you have anything on {day}, "
-                f"{_when(call.get('time'))}?")
-    if call.get("kind") == "reservation":
-        notes = f" {call['notes'].rstrip('.')}." if call.get("notes") else ""
-        return (f"{hello} I'd like to reserve a table for {call.get('party_size') or 2} on {day}, "
-                f"{_when(call.get('time'))}.{notes} Do you have anything available?")
-    return f"{hello} I'd like to book a {call['service']} for {day}, {_when(call.get('time'))}. Do you have anything available?"
+        return (f"{hello} There's {_what(call)} booked for {spoken_date(call.get('original_date'))} at "
+                f"{call.get('original_time')}, and we'd like to move it. Do you have anything {day}, {_when(call.get('time'))}?")
+    notes = f" {call['notes'].rstrip('.')}." if call.get("notes") else ""
+    verb = "reserve" if call.get("kind") == "reservation" else "book"
+    return f"{hello} I was hoping to {verb} {_what(call)} {day}, {_when(call.get('time'))}.{notes} Do you have anything open?"
 
 
-# ── Replies ───────────────────────────────────────────────────────────────────
+# ── The conversation ──────────────────────────────────────────────────────────
 
-async def _classify(utterance: str, call: dict) -> dict:
-    context = {
-        "we_want": {k: call.get(k) for k in ("purpose", "service", "date", "time", "party_size")},
-        "recent_transcript": [{"role": t["role"], "content": t["content"]} for t in call.get("transcript", [])[-6:]],
-        "business_just_said": utterance,
+GOALS = {
+    "book": "Book {what} on {day}, {when}.",
+    "reschedule": "Move the existing {what} from {original} to {day}, {when}.",
+    "cancel": "Cancel the existing {what} booked for {original}.",
+    "inquire": "Ask: {question}",
+}
+
+
+def _facts(call: dict, phone: str) -> dict:
+    wanted = call.get("time") or ""
+    goal = GOALS.get(call.get("purpose", "book"), GOALS["book"]).format(
+        what=_what(call), day=spoken_date(call.get("date")), when=_when(wanted),
+        original=f"{spoken_date(call.get('original_date'))} at {call.get('original_time')}",
+        question=call.get("question", ""),
+    )
+    facts = {
+        "purpose": call.get("purpose", "book"),
+        "goal": goal,
+        "business": call.get("business_name"),
+        "client_name": call.get("client_name") or None,
+        "client_phone": phone or None,
+        "date": spoken_date(call.get("date")),
+        "preferred_window": _window_text(wanted) if wanted else "any time",
+        "notes": call.get("notes"),
+        "question": call.get("question"),
+        "time_already_agreed": call.get("booked_time"),
+        "already_asked_for_preferred_window": bool(call.get("asked_for_window")),
     }
-    try:
-        return await complete_json(BOOKING_EXTRACTOR_PROMPT, json.dumps(context), max_tokens=200, temperature=0)
-    except LLMError as exc:
-        logger.error("Booking extractor failed: %s", exc)
-        return {"asked_for": "other", "update_state": {}}
+    return {k: v for k, v in facts.items() if v not in (None, "")}
 
 
-def _details_reply(asked: str, call: dict, phone: str) -> str | None:
-    name = call.get("client_name") or ""
-    if asked == "client_name":
-        return f"It's for {name}." if name else "Please put it under Jarvis — my client will confirm on arrival."
-    if asked == "phone":
-        return f"The number is {phone}." if phone else "You can reach us at the number I'm calling from."
-    if asked == "client_details":
-        return " ".join([f"It's for {name}." if name else "Please put it under Jarvis.",
-                         f"The number is {phone}." if phone else "You can reach us at the number I'm calling from."])
-    return None
-
-
-def booking_reply(signal: dict, call: dict, utterance: str, phone: str = "") -> tuple[str, dict, str | None]:
-    """Reply when booking or rescheduling. Returns (what to say, fields to save, final status or None)."""
-    asked = signal.get("asked_for") or "other"
-    updates = {k: v for k, v in (signal.get("update_state") or {}).items() if v}
-    booked = call.get("booked_time")
-    date_text = spoken_date(call.get("date"))
-    patch: dict = {}
-
-    if (details := _details_reply(asked, call, phone)) is not None:
-        return details, patch, None
-    if asked == "service":
-        what = (f"a table for {call.get('party_size') or 2}" if call.get("kind") == "reservation"
-                else f"a {call.get('service') or 'standard appointment'}")
-        return f"It's for {what}.", patch, None
-    if asked in ("date", "time"):
-        return f"{date_text}, ideally {_when(call.get('time'))}.", patch, None
-
-    if asked == "availability":
-        offered = find_offered_time(updates.get("business_offered_times") or "") or find_offered_time(utterance)
-        if not offered:
-            return "That sounds good — what time would that be?", patch, None
-        wanted = call.get("time") or ""
-        if not fits_window(offered, wanted) and not call.get("asked_for_window"):
-            # Ask once for the time the user wanted before settling for something else.
-            start, end = time_window(wanted)
-            patch["asked_for_window"] = True
-            return (f"Hmm, {offered} is a little outside what my client asked for. "
-                    f"Is there anything between {spoken_clock(start)} and {spoken_clock(end)}?"), patch, None
-        patch["booked_time"] = offered
-        patch["outside_window"] = not fits_window(offered, wanted)
-        who = f" for {call['client_name']}" if call.get("client_name") else ""
-        return f"{offered} works. Please book that{who}.", patch, None
-
-    if asked == "confirm":
-        if booked:
-            return GOODBYE, patch, "booked"
-        if offered := find_offered_time(utterance):
-            patch["booked_time"] = offered
-            patch["outside_window"] = not fits_window(offered, call.get("time") or "")
-            return GOODBYE, patch, "booked"
-        return "Great — what time is that booked for?", patch, None
-
-    if asked == "unavailable":
-        return "No problem, thanks for checking. Have a good day — goodbye!", patch, "unavailable"
-
-    if booked:
-        return f"Just to confirm — that's {booked} on {date_text}?", patch, None
-    return f"Do you have anything on {date_text}, {_when(call.get('time'))}?", patch, None
-
-
-def cancel_reply(signal: dict, call: dict, phone: str = "") -> tuple[str, dict, str | None]:
-    asked = signal.get("asked_for") or "other"
-    if (details := _details_reply(asked, call, phone)) is not None:
-        return details, {}, None
-    if asked == "confirm":
-        return "Thank you, that's all I needed. Have a great day — goodbye!", {}, "cancelled"
-    return (f"I'd just like to cancel the {call.get('service')} on {spoken_date(call.get('original_date'))} "
-            f"at {call.get('original_time')}, please."), {}, None
-
-
-async def inquiry_reply(call: dict) -> tuple[str, dict, str | None]:
-    context = {"question": call["question"],
-               "transcript": [{"role": t["role"], "content": t["content"]} for t in call.get("transcript", [])[-8:]]}
-    try:
-        verdict = await complete_json(INQUIRY_PROMPT, json.dumps(context), max_tokens=150, temperature=0)
-    except LLMError:
-        verdict = {}
-    if verdict.get("answered") and verdict.get("answer"):
-        return ("That's great, thank you so much. That's all I needed — goodbye!",
-                {"answer": verdict["answer"]}, "answered")
-    if verdict.get("they_asked"):
-        name = call.get("client_name")
-        return (f"It's just a quick question for {'my client ' + name if name else 'my client'} — {call['question']}",
-                {}, None)
-    return f"Sorry, just to check — {call['question']}", {}, None
+def _clean(text: str) -> str:
+    return " ".join((text or "").replace("*", "").replace("#", "").split())
 
 
 async def respond(call: dict, heard: str) -> tuple[str, dict, str | None]:
-    """Jarvis's next line, given what the business just said (already in the transcript)."""
-    purpose = call.get("purpose", "book")
-    if purpose == "inquire":
-        return await inquiry_reply(call)
+    """Jarvis's next line, given what the business just said (already in the transcript).
+
+    Returns (what to say, fields to save on the call, final status if the call should end).
+    The wording comes from the model; the rules that matter are enforced here.
+    """
     phone = (await build_user_context(call.get("user_id"))).get("phone", "")
-    signal = await _classify(heard, call)
-    if purpose == "cancel":
-        return cancel_reply(signal, call, phone)
-    return booking_reply(signal, call, heard, phone)
+    payload = {
+        "FACTS": _facts(call, phone),
+        "transcript": [{"speaker": "Jarvis" if t["role"] == "assistant" else "Business", "said": t["content"]}
+                       for t in call.get("transcript", [])[-14:]],
+        "business_just_said": heard,
+    }
+    try:
+        out = await complete_json(CALL_PROMPT, json.dumps(payload), max_tokens=250, temperature=0.4)
+    except LLMError as exc:
+        logger.error("Call reply failed: %s", exc)
+        return "Sorry, I didn't quite catch that — could you say it again?", {}, None
+
+    reply = _clean(out.get("reply")) or "Sorry, could you say that again?"
+    outcome = out.get("outcome") or "continue"
+    purpose = call.get("purpose", "book")
+    patch: dict = {}
+    if out.get("asked_for_preferred_window"):
+        patch["asked_for_window"] = True
+
+    if outcome in ("unavailable", "wrong_business"):
+        return reply, patch, "unavailable"
+
+    if purpose in ("book", "reschedule"):
+        raw = str(out.get("booked_time") or "")
+        offered = find_offered_time(raw) or (friendly_time(raw) if re.fullmatch(r"\d{1,2}:\d{2}", raw.strip()) else None)
+        wanted = call.get("time") or ""
+        if offered and offered != call.get("booked_time"):
+            if not fits_window(offered, wanted) and not (call.get("asked_for_window") or patch.get("asked_for_window")):
+                # Ask once for the window the user wanted before settling for something else.
+                who = call.get("client_name") or "my client"
+                return (f"Hmm, {offered} is a little outside what {who} was hoping for — "
+                        f"is there anything between {_window_text(wanted)}?"), {**patch, "asked_for_window": True}, None
+            patch.update(booked_time=offered, outside_window=not fits_window(offered, wanted))
+        if outcome == "booked":
+            if not (patch.get("booked_time") or call.get("booked_time")):
+                return "Great — just so I have it right, what time is that for?", patch, None
+            # The model tends to call it booked the moment Jarvis accepts a time. Only end the
+            # call once the business has confirmed: either a time agreed on an earlier turn, or
+            # their own words confirm a time ("you're booked for 6:30").
+            confirmed_now = CONFIRM_WORDS.search(heard) and find_offered_time(heard) or call.get("booked_time")
+            if not confirmed_now:
+                return reply, patch, None
+            return reply, patch, "booked"
+        return reply, patch, None
+
+    if purpose == "cancel" and outcome == "cancelled":
+        return reply, patch, "cancelled"
+    if purpose == "inquire" and outcome == "answered" and out.get("answer"):
+        return reply, {**patch, "answer": _clean(out["answer"])}, "answered"
+    return reply, patch, None
 
 
 # ── After the call ────────────────────────────────────────────────────────────

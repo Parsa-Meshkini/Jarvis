@@ -220,7 +220,7 @@ async def test_real_calls_pause_for_approval(twilio, monkeypatch):
 
 
 async def test_restaurant_reservation_is_a_reservation(monkeypatch):
-    result = await calling.call_business({"business_name": "Pai", "party_size": "4", "date": "2026-12-15", "time": "7pm"})
+    result = await calling.call_business({"business_name": "Pai", "service": "table", "party_size": "4", "date": "2026-12-15", "time": "7pm"})
     assert result["simulated"] and "reserve a table for 4 on Tue Dec 15, 7pm" in result["message"]
 
 
