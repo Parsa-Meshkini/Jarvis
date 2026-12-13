@@ -113,7 +113,7 @@ def find_offered_time(text: str) -> str | None:
     match = _EXPLICIT_TIME_RE.search(text or "")
     if not match:
         return None
-    minutes = f":{match.group(2)}" if match.group(2) else ""
+    minutes = f":{match.group(2)}" if match.group(2) and match.group(2) != "00" else ""
     return f"{match.group(1)}{minutes}{match.group(3).replace('.', '').lower()}"
 
 

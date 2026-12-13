@@ -79,7 +79,7 @@ def _what(call: dict) -> str:
 
 
 def opening(call: dict) -> str:
-    client = call.get("client_name")
+    client = _name(call.get("client_name"))
     hello = f"Hi there! I'm Jarvis, an AI assistant calling for my client{', ' + client if client else ''}."
     day = spoken_date(call.get("date"))
     purpose = call.get("purpose", "book")
@@ -117,16 +117,30 @@ def _facts(call: dict, phone: str) -> dict:
         "purpose": call.get("purpose", "book"),
         "goal": goal,
         "business": call.get("business_name"),
-        "client_name": call.get("client_name") or None,
+        "client_name": _name(call.get("client_name")) or None,
         "client_phone": phone or None,
         "date": spoken_date(call.get("date")),
         "preferred_window": _window_text(wanted) if wanted else "any time",
         "notes": call.get("notes"),
         "question": call.get("question"),
         "time_already_agreed": call.get("booked_time"),
+        "times_they_offered": call.get("offered_times") or None,
         "already_asked_for_preferred_window": bool(call.get("asked_for_window")),
     }
     return {k: v for k, v in facts.items() if v not in (None, "")}
+
+
+def _name(text: str | None) -> str:
+    """'PARSA' / 'parsa' → 'Parsa' (memory keeps whatever was typed)."""
+    text = (text or "").strip()
+    return text.title() if text.isupper() or text.islower() else text
+
+
+def _closest(offered: list[str], wanted: str) -> str:
+    """The offered time nearest the middle of the window the user wanted."""
+    start, end = time_window(wanted)
+    middle = (start.hour * 60 + start.minute + end.hour * 60 + end.minute) / 2
+    return min(offered, key=lambda t: abs(parse_time(t).hour * 60 + parse_time(t).minute - middle))
 
 
 def _clean(text: str) -> str:
@@ -158,7 +172,17 @@ async def respond(call: dict, heard: str) -> tuple[str, dict, str | None]:
     patch: dict = {}
     if out.get("asked_for_preferred_window"):
         patch["asked_for_window"] = True
+    offered = call.get("offered_times") or []
+    if (heard_time := find_offered_time(heard)) and heard_time not in offered:
+        offered = [*offered, heard_time]
+        patch["offered_times"] = offered
 
+    if outcome == "unavailable" and purpose in ("book", "reschedule") and offered and not call.get("booked_time"):
+        # The model gave up while the business had actually offered a time: take the closest one.
+        best = _closest(offered, call.get("time") or "")
+        return (f"No problem — {best} works, then. Could you put us down for {best}?"), \
+            {**patch, "booked_time": best, "outside_window": not fits_window(best, call.get("time") or ""),
+             "asked_for_window": True}, None
     if outcome in ("unavailable", "wrong_business"):
         return reply, patch, "unavailable"
 
@@ -169,7 +193,7 @@ async def respond(call: dict, heard: str) -> tuple[str, dict, str | None]:
         if offered and offered != call.get("booked_time"):
             if not fits_window(offered, wanted) and not (call.get("asked_for_window") or patch.get("asked_for_window")):
                 # Ask once for the window the user wanted before settling for something else.
-                who = call.get("client_name") or "my client"
+                who = _name(call.get("client_name")) or "my client"
                 return (f"Hmm, {offered} is a little outside what {who} was hoping for — "
                         f"is there anything between {_window_text(wanted)}?"), {**patch, "asked_for_window": True}, None
             patch.update(booked_time=offered, outside_window=not fits_window(offered, wanted))

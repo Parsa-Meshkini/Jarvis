@@ -468,3 +468,24 @@ async def test_accepting_a_time_does_not_end_the_call_before_they_confirm(signed
     extractor.append(turn("Wonderful, thank you — bye!", "booked"))
     assert "<Hangup" in (await say(signed, cid, "Okay, you're booked for 6:30")).text
     assert outcomes[0]["booked_time"] == "6:30pm"
+
+
+async def test_takes_the_offered_time_instead_of_giving_up(signed, extractor, outcomes):
+    """Real call: 6pm was offered, nothing in the window, and Jarvis hung up calling them fully booked."""
+    call = await voice_calls.create_call(purpose="book", business_name="High Altitude", service="haircut",
+                                         date="2026-12-15", time="afternoon", client_name="PARSA", status="in-progress")
+    cid = call["call_id"]
+    assert "calling for my client, Parsa" in (await signed(f"/voice/outbound?cid={cid}", {"CallSid": "C"})).text
+
+    extractor.append(turn("Hmm, anything between 12 and 5?", asked_for_preferred_window=True))
+    await say(signed, cid, "We have availability at 6:00 p.m. tomorrow.")
+    assert (await voice_calls.get_call(cid))["offered_times"] == ["6pm"]
+
+    extractor.append(turn("Thanks anyway, sounds like you're fully booked!", "unavailable"))
+    res = await say(signed, cid, "No, there is nothing available within that time range.")
+    assert "6pm works, then" in res.text and "<Hangup" not in res.text and outcomes == []
+    assert (await voice_calls.get_call(cid))["booked_time"] == "6pm"
+
+    extractor.append(turn("Perfect, thanks so much!", "booked"))
+    await say(signed, cid, "Okay, you're booked for 6.")
+    assert outcomes[0]["status"] == "booked" and "outside your preferred afternoon" in outcomes[0]["message"]
