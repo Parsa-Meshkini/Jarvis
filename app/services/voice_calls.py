@@ -12,7 +12,9 @@ from typing import Any
 from app.core.redis import get_redis
 
 TTL_SECONDS = 24 * 3600
-ACTIVE_STATUSES = {"queued", "initiated", "ringing", "answered", "in-progress", "calling"}
+# Phases of a "hold for me" call, set by the hold flow rather than by Twilio.
+HOLD_PHASES = {"in-menu", "on-hold", "human-check", "transferring", "connected"}
+ACTIVE_STATUSES = {"queued", "initiated", "ringing", "answered", "in-progress", "calling"} | HOLD_PHASES
 
 _memory: dict[str, dict[str, Any]] = {}
 
@@ -118,6 +120,8 @@ def summarize(call: dict[str, Any]) -> dict[str, Any]:
         "service": call.get("service"),
         "date": call.get("date"),
         "booked_time": call.get("booked_time"),
+        "on_hold_since": call.get("hold_started_at"),
+        "offers": call.get("offers") or [],
         "turns": len(transcript),
         "last_message": transcript[-1]["content"] if transcript else "",
         "created_at": call.get("created_at"),

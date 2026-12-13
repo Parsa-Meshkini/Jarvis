@@ -1,6 +1,6 @@
 import {
-  CalendarCheck, CalendarClock, CalendarPlus, CalendarX, ChevronDown, ExternalLink, MapPin, MessageCircleQuestion,
-  PackageSearch, Phone, Receipt, Route, Star, Wrench,
+  CalendarCheck, CalendarClock, CalendarPlus, CalendarX, ChevronDown, ExternalLink, Headset, MapPin,
+  MessageCircleQuestion, PackageSearch, Phone, Receipt, Route, Star, Wrench,
 } from 'lucide-react'
 import { useState } from 'react'
 import Itinerary from './Itinerary'
@@ -17,10 +17,13 @@ const TOOLS = {
   check_stock:        { icon: PackageSearch, label: 'Check stock' },
   reschedule_booking: { icon: CalendarClock, label: 'Call to reschedule' },
   cancel_booking:     { icon: CalendarX, label: 'Call to cancel' },
+  hold_for_me:        { icon: Headset, label: 'Hold for me' },
   add_to_calendar:    { icon: CalendarPlus, label: 'Add to calendar' },
   plan_day:           { icon: Route, label: 'Plan the day' },
 }
-const CALL_TOOLS = new Set(['call_business', 'ask_business', 'get_quotes', 'check_stock', 'reschedule_booking', 'cancel_booking'])
+const CALL_TOOLS = new Set([
+  'call_business', 'ask_business', 'get_quotes', 'check_stock', 'reschedule_booking', 'cancel_booking', 'hold_for_me',
+])
 
 const hm = (iso) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
 

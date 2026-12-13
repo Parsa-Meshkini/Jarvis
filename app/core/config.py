@@ -54,6 +54,13 @@ class Settings(BaseSettings):
     REQUIRE_CALL_APPROVAL: bool = True
     # How many businesses to try for one booking (the first + alternatives).
     MAX_CALL_ATTEMPTS: int = 3
+    # "Hold for me": give up after this long in a phone menu / on hold.
+    MAX_HOLD_MINUTES: int = 30
+    # Menu choices before Jarvis decides it is stuck in a phone menu loop.
+    MAX_MENU_STEPS: int = 15
+    # Twilio hard stop for a hold call, on top of MAX_HOLD_MINUTES: time for the
+    # user to actually talk to the person once connected.
+    MAX_CONNECTED_MINUTES: int = 60
 
     # ElevenLabs
     ELEVENLABS_API_KEY:  str = ""
