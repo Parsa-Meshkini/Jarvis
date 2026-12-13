@@ -1,5 +1,6 @@
-import { AlertTriangle, Trash2 } from 'lucide-react'
-import { waitingOnCall } from '../api'
+import { AlertTriangle, RotateCcw, Trash2 } from 'lucide-react'
+import { useState } from 'react'
+import { errorMessage, sendCommand, waitingOnCall } from '../api'
 import ApprovalCard from './ApprovalCard'
 import SignalMark from './SignalMark'
 import StatusBadge, { Spinner } from './StatusBadge'
@@ -11,6 +12,22 @@ export default function TaskCard({ task, onDelete, onOpenVoice, onDecided, onTas
   const working = WORKING[task.status]
   const approval = task.status === 'awaiting_approval' && task.steps?.find((s) => s.status === 'awaiting_approval')
   const onCall = !working && waitingOnCall(task)
+  const [retrying, setRetrying] = useState(false)
+  const [retryError, setRetryError] = useState('')
+  const canRetry = onTaskStarted && !working && !onCall && ['failed', 'partial'].includes(task.status)
+
+  const retry = async () => {
+    setRetrying(true)
+    setRetryError('')
+    try {
+      const { task_id: id } = await sendCommand(task.request)
+      onTaskStarted(id)
+    } catch (err) {
+      setRetryError(errorMessage(err))
+    } finally {
+      setRetrying(false)
+    }
+  }
 
   return (
     <article className="card animate-fade-up p-5 sm:p-6">
@@ -62,6 +79,16 @@ export default function TaskCard({ task, onDelete, onOpenVoice, onDecided, onTas
 
       {task.summary && !working && (
         <p className="mt-5 rounded-xl bg-ink-800/60 px-4 py-3 text-sm text-ink-200">{task.summary}</p>
+      )}
+
+      {canRetry && (
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          <button type="button" onClick={retry} disabled={retrying} className="btn-ghost text-sm">
+            {retrying ? <Spinner /> : <RotateCcw size={15} />} Try again
+          </button>
+          <span className="text-xs text-ink-500">Runs the same request again, calls still ask for your OK.</span>
+          {retryError && <p className="w-full text-xs text-bad">{retryError}</p>}
+        </div>
       )}
 
       {task.steps?.length > 0 && (
