@@ -24,4 +24,3 @@ frontend/dist/
 .idea/
 .vscode/
 *.log
-.coverage
