@@ -242,3 +242,11 @@ async def test_day_plan_asks_before_each_call_and_keeps_calendars_apart(client, 
     await finish_call(task["task_id"], 1, outcome={"status": "not_booked", "message": "They're fully booked"})
     task = (await get()).json()
     assert [s["status"] for s in task["steps"]] == ["completed", "failed", "skipped", "completed", "completed"]
+
+
+def test_planner_knows_plan_day_and_keeps_long_plans():
+    import app.agents.planner as planner
+    assert "plan_day" in planner._system_prompt()
+    steps = [{"tool": "plan_day", "params": {}}] + [
+        {"tool": tool, "params": {"stop": f"stop {i}"}} for i in range(4) for tool in ("call_business", "add_to_calendar")]
+    assert len(planner._normalise({"goal": "day", "steps": steps})["steps"]) == 9
