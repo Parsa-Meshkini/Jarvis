@@ -226,7 +226,9 @@ async def google_callback(request: Request, db: AsyncSession = Depends(get_db)):
         return _frontend("/login", error="google_unreachable")
 
     email = profile.get("email")
-    if not email or not profile.get("verified_email", True):
+    # Signing in by email can link to an existing Jarvis account, so Google must have
+    # confirmed the address; a missing flag counts as unverified.
+    if not email or profile.get("verified_email") is not True:
         return _frontend("/login", error="no_email")
 
     user = await get_user_by_email(email, db)
