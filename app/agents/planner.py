@@ -11,7 +11,7 @@ from app.tools.timeparse import now
 
 logger = logging.getLogger(__name__)
 
-MAX_STEPS = 6
+MAX_STEPS = 10  # a day plan: plan_day, then a call and a calendar step per booking
 
 
 def _system_prompt() -> str:
