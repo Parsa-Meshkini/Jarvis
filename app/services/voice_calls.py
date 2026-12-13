@@ -12,6 +12,8 @@ from typing import Any
 from app.core.redis import get_redis
 
 TTL_SECONDS = 24 * 3600
+# Messages from screened calls are worth keeping longer than a day.
+KEEP_SECONDS = {"screen": 30 * 24 * 3600}
 ACTIVE_STATUSES = {"queued", "initiated", "ringing", "answered", "in-progress", "calling"}
 
 _memory: dict[str, dict[str, Any]] = {}
@@ -35,10 +37,13 @@ async def _write(call: dict[str, Any]) -> None:
     if redis is None:
         _memory[call["call_id"]] = call
         return
-    await redis.set(_key(call["call_id"]), json.dumps(call), ex=TTL_SECONDS)
+    ttl = KEEP_SECONDS.get(call.get("purpose"), TTL_SECONDS)
+    await redis.set(_key(call["call_id"]), json.dumps(call), ex=ttl)
     if call.get("user_id"):
-        await redis.sadd(_user_key(call["user_id"]), call["call_id"])
-        await redis.expire(_user_key(call["user_id"]), TTL_SECONDS)
+        user_key = _user_key(call["user_id"])
+        await redis.sadd(user_key, call["call_id"])
+        # Never shorten the index's life: it may list a longer-lived call.
+        await redis.expire(user_key, max(ttl, await redis.ttl(user_key)))
 
 
 async def create_call(**fields: Any) -> dict[str, Any]:
@@ -118,6 +123,13 @@ def summarize(call: dict[str, Any]) -> dict[str, Any]:
         "service": call.get("service"),
         "date": call.get("date"),
         "booked_time": call.get("booked_time"),
+        # Screened inbound calls
+        "caller": call.get("caller_number"),
+        "caller_name": call.get("caller_name"),
+        "reason": call.get("reason"),
+        "message": call.get("message"),
+        "callback": call.get("callback"),
+        "category": call.get("category"),
         "turns": len(transcript),
         "last_message": transcript[-1]["content"] if transcript else "",
         "created_at": call.get("created_at"),
