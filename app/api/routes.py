@@ -295,6 +295,19 @@ async def calendar_feed_ics(token: str):
     )
 
 
+class NotesRequest(BaseModel):
+    notes: str = Field(default="", max_length=500)
+
+
+@router.put("/bookings/{booking_id}/notes", tags=["bookings"])
+async def booking_notes(booking_id: str, body: NotesRequest, user: dict = Depends(get_current_user)):
+    """Your own note on a booking; empty clears it. Shown in Upcoming and the calendar feed."""
+    booking = await bookings.set_notes(user["sub"], booking_id, body.notes)
+    if booking is None:
+        raise HTTPException(status_code=404, detail="Booking not found")
+    return booking.to_dict()
+
+
 class RepeatRequest(BaseModel):
     every_weeks: int = Field(ge=1, le=52)
 

@@ -69,6 +69,7 @@ export const rescheduleBooking = (bookingId, date, time) =>
 export const fetchCalendarFeed = () => data(api.get('/bookings/calendar-feed'))
 export const resetCalendarFeed = () => data(api.post('/bookings/calendar-feed/reset'))
 
+export const saveBookingNotes = (bookingId, notes) => data(api.put(`/bookings/${bookingId}/notes`, { notes }))
 export const startRepeating = (bookingId, everyWeeks) =>
   data(api.post(`/bookings/${bookingId}/repeat`, { every_weeks: everyWeeks }))
 export const stopRepeating = (bookingId) => data(api.post(`/bookings/${bookingId}/stop-repeating`))
