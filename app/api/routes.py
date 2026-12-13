@@ -1,10 +1,11 @@
 import logging
 import re
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -76,19 +77,30 @@ async def _owned_task(task_id: uuid.UUID, user_id: str, db: AsyncSession) -> Tas
     return task
 
 
+def _like(text: str) -> str:
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 @router.get("/tasks", tags=["tasks"])
 async def list_tasks(
     limit: int = Query(30, ge=1, le=100),
+    q: str | None = Query(None, max_length=100, description="Words in the request or goal"),
+    before: datetime | None = Query(None, description="Only tasks created before this time (for paging)"),
     db: AsyncSession = Depends(get_db),
     user: dict = Depends(get_current_user),
 ):
-    result = await db.execute(
-        select(Task)
-        .options(selectinload(Task.steps))
-        .where(Task.user_id == user["sub"])
-        .order_by(Task.created_at.desc())
-        .limit(limit)
-    )
+    query = select(Task).options(selectinload(Task.steps)).where(Task.user_id == user["sub"])
+    if q and q.strip():
+        pattern = _like(q.strip().lower())
+        query = query.where(or_(func.lower(Task.user_request).like(pattern, escape="\\"),
+                                func.lower(Task.goal).like(pattern, escape="\\")))
+    if before is not None:
+        # Stored as naive UTC.
+        if before.tzinfo is not None:
+            before = before.astimezone(timezone.utc).replace(tzinfo=None)
+        query = query.where(Task.created_at < before)
+    result = await db.execute(query.order_by(Task.created_at.desc()).limit(limit))
     return [t.to_dict() for t in result.scalars().all()]
 
 

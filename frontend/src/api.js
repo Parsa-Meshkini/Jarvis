@@ -44,7 +44,7 @@ export const checkHealth = () => data(api.get('/health'))
 export const fetchIntegrations = () => data(api.get('/integrations'))
 
 export const sendCommand = (userInput) => data(api.post('/command', { user_input: userInput }))
-export const fetchTasks = () => data(api.get('/tasks'))
+export const fetchTasks = (params = {}) => data(api.get('/tasks', { params }))
 export const fetchTask = (taskId) => data(api.get(`/tasks/${taskId}`))
 export const deleteTask = (taskId) => data(api.delete(`/tasks/${taskId}`))
 
