@@ -120,66 +120,68 @@ export default function HomePage() {
         </div>
       </nav>
 
-      <header className="relative mx-auto flex min-h-[calc(100dvh-5rem)] max-w-6xl flex-col justify-center px-4 pb-10 pt-6 sm:px-6">
-        <div className="grid items-center gap-4 lg:grid-cols-[1.05fr_1fr] lg:gap-6">
-          {/* The 3D entrance: above the headline on phones, beside it on desktop */}
-          <div className="relative mx-auto aspect-square w-full max-w-[15rem] sm:max-w-[22rem] lg:order-2 lg:max-w-[30rem]">
-            <div aria-hidden className="absolute inset-[18%] rounded-full bg-brand/25 blur-[80px]" />
-            <Suspense fallback={null}>
-              <JarvisOrb className="absolute inset-0" />
-            </Suspense>
-          </div>
-          <div className="text-center lg:order-1 lg:text-left">
-            <p className="chip animate-fade-up">
-              <span className="h-1.5 w-1.5 rounded-full bg-ok" /> Your errands, handled from one sentence
-            </p>
-            <h1 className="mt-6 animate-fade-up font-display text-4xl font-extrabold leading-[1.05] tracking-tight text-ink-100 sm:text-6xl lg:text-5xl xl:text-[3.4rem]">
-              The assistant that <span className="text-gradient">picks up the phone</span> for you
-            </h1>
-            <p className="mx-auto mt-6 max-w-xl animate-fade-up text-lg text-ink-300 lg:mx-0">
-              Tell Jarvis what you need. It finds the right place, checks your calendar, calls to book, and saves it, while you get on with your day.
-            </p>
-            <div className="mt-9 flex animate-fade-up flex-wrap justify-center gap-3 lg:justify-start">
-              <Link to={cta} className="btn-primary px-6 py-3 text-[15px]">
-                {signedIn ? 'Open dashboard' : 'Try Jarvis'} <ArrowRight size={16} />
-              </Link>
-              {!signedIn && <Link to="/login" className="btn-ghost px-6 py-3 text-[15px]">I have an account</Link>}
+      <main>
+        <header className="relative mx-auto flex min-h-[calc(100dvh-5rem)] max-w-6xl flex-col justify-center px-4 pb-10 pt-6 sm:px-6">
+          <div className="grid items-center gap-4 lg:grid-cols-[1.05fr_1fr] lg:gap-6">
+            {/* The 3D entrance: above the headline on phones, beside it on desktop */}
+            <div className="relative mx-auto aspect-square w-full max-w-[15rem] sm:max-w-[22rem] lg:order-2 lg:max-w-[30rem]">
+              <div aria-hidden className="absolute inset-[18%] rounded-full bg-brand/25 blur-[80px]" />
+              <Suspense fallback={null}>
+                <JarvisOrb className="absolute inset-0" />
+              </Suspense>
             </div>
-            <ul className="mt-8 flex animate-fade-up flex-wrap justify-center gap-2 lg:justify-start" aria-label="What Jarvis does">
-              {SCENARIOS.map((s) => <li key={s.id} className="chip">{s.label}</li>)}
-            </ul>
-          </div>
-        </div>
-      </header>
-
-      <Suspense fallback={<div className="h-[100dvh]" />}>
-        <ScrollStory />
-      </Suspense>
-
-      <Showcase />
-
-      <section className="relative mx-auto max-w-6xl px-4 pb-24 sm:px-6" aria-labelledby="features">
-        <h2 id="features" className="text-center font-display text-3xl font-bold text-ink-100">What Jarvis does</h2>
-        <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {FEATURES.map(({ icon: Icon, title, text }) => (
-            <div key={title} className="card p-6 transition-colors hover:border-ink-600">
-              <span className="grid h-10 w-10 place-items-center rounded-xl bg-brand/10 text-brand-soft"><Icon size={18} /></span>
-              <h3 className="mt-4 font-display text-lg font-semibold text-ink-100">{title}</h3>
-              <p className="mt-2 text-sm leading-relaxed text-ink-400">{text}</p>
+            <div className="text-center lg:order-1 lg:text-left">
+              <p className="chip animate-fade-up">
+                <span className="h-1.5 w-1.5 rounded-full bg-ok" /> Your errands, handled from one sentence
+              </p>
+              <h1 className="mt-6 animate-fade-up font-display text-4xl font-extrabold leading-[1.05] tracking-tight text-ink-100 sm:text-6xl lg:text-5xl xl:text-[3.4rem]">
+                The assistant that <span className="text-gradient">picks up the phone</span> for you
+              </h1>
+              <p className="mx-auto mt-6 max-w-xl animate-fade-up text-lg text-ink-300 lg:mx-0">
+                Tell Jarvis what you need. It finds the right place, checks your calendar, calls to book, and saves it, while you get on with your day.
+              </p>
+              <div className="mt-9 flex animate-fade-up flex-wrap justify-center gap-3 lg:justify-start">
+                <Link to={cta} className="btn-primary px-6 py-3 text-[15px]">
+                  {signedIn ? 'Open dashboard' : 'Try Jarvis'} <ArrowRight size={16} />
+                </Link>
+                {!signedIn && <Link to="/login" className="btn-ghost px-6 py-3 text-[15px]">I have an account</Link>}
+              </div>
+              <ul className="mt-8 flex animate-fade-up flex-wrap justify-center gap-2 lg:justify-start" aria-label="What Jarvis does">
+                {SCENARIOS.map((s) => <li key={s.id} className="chip">{s.label}</li>)}
+              </ul>
             </div>
-          ))}
-        </div>
-      </section>
+          </div>
+        </header>
 
-      <section className="relative mx-auto mb-20 max-w-6xl px-4 sm:px-6">
-        <div className="card overflow-hidden bg-gradient-to-br from-brand/15 via-ink-900 to-brand-cyan/10 px-6 py-14 text-center">
-          <h2 className="font-display text-3xl font-bold text-ink-100 sm:text-4xl">Stop sitting on hold.</h2>
-          <p className="mx-auto mt-3 max-w-md text-ink-300">Setup takes a minute. Tell Jarvis your area and preferred times and it does the rest.</p>
-          <Link to={cta} className="btn-primary mt-8 px-6 py-3 text-[15px]">
-            {signedIn ? 'Open dashboard' : 'Create your account'} <ArrowRight size={16} />
-          </Link>
-        </div>
-      </section>
+        <Suspense fallback={<div className="h-[100dvh]" />}>
+          <ScrollStory />
+        </Suspense>
+
+        <Showcase />
+
+        <section className="relative mx-auto max-w-6xl px-4 pb-24 sm:px-6" aria-labelledby="features">
+          <h2 id="features" className="text-center font-display text-3xl font-bold text-ink-100">What Jarvis does</h2>
+          <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {FEATURES.map(({ icon: Icon, title, text }) => (
+              <div key={title} className="card p-6 transition-colors hover:border-ink-600">
+                <span className="grid h-10 w-10 place-items-center rounded-xl bg-brand/10 text-brand-soft"><Icon size={18} /></span>
+                <h3 className="mt-4 font-display text-lg font-semibold text-ink-100">{title}</h3>
+                <p className="mt-2 text-sm leading-relaxed text-ink-400">{text}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="relative mx-auto mb-20 max-w-6xl px-4 sm:px-6">
+          <div className="card overflow-hidden bg-gradient-to-br from-brand/15 via-ink-900 to-brand-cyan/10 px-6 py-14 text-center">
+            <h2 className="font-display text-3xl font-bold text-ink-100 sm:text-4xl">Stop sitting on hold.</h2>
+            <p className="mx-auto mt-3 max-w-md text-ink-300">Setup takes a minute. Tell Jarvis your area and preferred times and it does the rest.</p>
+            <Link to={cta} className="btn-primary mt-8 px-6 py-3 text-[15px]">
+              {signedIn ? 'Open dashboard' : 'Create your account'} <ArrowRight size={16} />
+            </Link>
+          </div>
+        </section>
+      </main>
 
       <footer className="border-t border-ink-800">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-6 text-xs text-ink-500 sm:px-6">
