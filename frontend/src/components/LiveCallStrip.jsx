@@ -35,7 +35,9 @@ export default function LiveCallStrip({ onOpen }) {
       </span>
       <span className="min-w-0 flex-1">
         <span className="block text-sm font-medium text-ink-100">
-          {VERB[call.purpose] || 'On the phone with'} {call.business || 'a business'}
+          {call.purpose === 'briefing'
+            ? 'Reading you your morning briefing'
+            : `${VERB[call.purpose] || 'On the phone with'} ${call.business || 'a business'}`}
         </span>
         <span className="block truncate text-xs text-ink-300">
           {call.last_message ? `“${call.last_message}”` : 'Ringing…'}
