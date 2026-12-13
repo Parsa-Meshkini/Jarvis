@@ -117,6 +117,16 @@ async def compose(user_id: str, today: date | None = None) -> str:
         more = f", and {len(waiting) - MAX_LISTED} more" if len(waiting) > MAX_LISTED else ""
         parts.append(f"{len(waiting)} thing{'s are' if len(waiting) > 1 else ' is'} waiting for your OK in the "
                      f"dashboard: {listed}{more}.")
+
+    async with AsyncSessionLocal() as db:
+        result = await db.execute(select(Task.user_request).where(
+            Task.user_id == user_id, Task.status == TaskStatus.SCHEDULED.value).order_by(Task.created_at))
+        scheduled = list(result.scalars().all())
+    if scheduled:
+        listed = _spoken_list([s.rstrip(".") for s in scheduled[:MAX_LISTED]])
+        more = f", and {len(scheduled) - MAX_LISTED} more" if len(scheduled) > MAX_LISTED else ""
+        parts.append(f"Once businesses open I'll make the call{'s' if len(scheduled) > 1 else ''} you approved: "
+                     f"{listed}{more}.")
     return " ".join(parts)
 
 

@@ -86,6 +86,7 @@ async def test_briefing_reads_bookings_calendar_and_approvals(client, calendar):
     from app.models import Task
     async with AsyncSessionLocal() as db:
         db.add(Task(user_id=user["id"], user_request="Book a dentist cleaning", status="awaiting_approval"))
+        db.add(Task(user_id=user["id"], user_request="Book a haircut on Friday", status="scheduled"))
         await db.commit()
 
     script = (await client.get("/briefing/preview", headers=headers)).json()["script"]
@@ -93,13 +94,14 @@ async def test_briefing_reads_bookings_calendar_and_approvals(client, calendar):
     assert "You have 2 bookings today: a haircut at Throne at 3pm and a table for 4 at Pai at 7pm." in script
     assert "On your calendar: Standup at 9:30am." in script and "Later Cuts" not in script
     assert "1 thing is waiting for your OK in the dashboard: Book a dentist cleaning." in script
+    assert script.endswith("Once businesses open I'll make the call you approved: Book a haircut on Friday.")
 
 
 async def test_quiet_day(client, calendar):
     _, headers = await briefed_user(client)
     script = (await client.get("/briefing/preview", headers=headers)).json()["script"]
     assert "Nothing's booked through me today." in script and "Your calendar is clear." in script
-    assert "waiting for your OK" not in script
+    assert "waiting for your OK" not in script and "you approved" not in script
 
 
 async def test_no_calendar_means_no_calendar_line(client):
