@@ -114,6 +114,8 @@ class Booking(Base):
     calendar_event_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     repeat_every_weeks: Mapped[int | None] = mapped_column(Integer, nullable=True)
     next_scheduled:    Mapped[bool]       = mapped_column(default=False)
+    # False once the user tells Jarvis to forget this place as their regular.
+    is_regular:        Mapped[bool]       = mapped_column(default=True)
     created_at:        Mapped[datetime]   = mapped_column(DateTime, default=utcnow)
     updated_at:        Mapped[datetime]   = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
