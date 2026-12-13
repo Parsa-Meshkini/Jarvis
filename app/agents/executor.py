@@ -73,9 +73,10 @@ async def _regular_for(plan: dict, user_id: str | None) -> dict | None:
 
     Not when the plan already names a business (repeat bookings, booking from a quote), the user named one,
     or it is a restaurant table: those depend on the cuisine, so only "my usual" picks the last place.
+    Nor for a day plan, where plan_day picks each stop's place.
     """
     step = next((s for s in plan.get("steps", []) if ALIASES.get(s["tool"], s["tool"]) == "call_business"), None)
-    if step is None:
+    if step is None or (step.get("params") or {}).get("stop"):
         return None
     params = step.get("params") or {}
     use = params.get("use_regular")

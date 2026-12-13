@@ -185,6 +185,20 @@ async def test_each_stop_books_its_own_slot():
     assert "call_status" not in result["facts"]
 
 
+async def test_day_plan_stops_use_their_own_places_not_a_regular(client):
+    from app.services import bookings
+    from tests.conftest import make_user
+
+    user, _ = await make_user(client)
+    await bookings.record_booking({"user_id": user["id"], "business_name": "High Altitude Barbershop",
+                                   "business_phone": "+14165550100", "service": "haircut", "date": "2026-11-03",
+                                   "booked_time": "2pm"}, calendar_event_id=None)
+    result = await execute_plan(DAY_PLAN, user_id=user["id"])
+    haircut = result["results"][1]["output"]
+    assert haircut["business"] == "Sample Barber Co." and "10:30am" in haircut["message"]
+    assert not result["facts"].get("regular") and "business_name" not in result["facts"]
+
+
 async def test_unknown_stop_is_reported():
     plan = {"steps": [DAY_PLAN["steps"][0],
                       {"tool": "call_business", "params": {"stop": "dentist", "service": "cleaning"}}]}
