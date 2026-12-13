@@ -17,6 +17,9 @@ const CHAPTERS = [
 ]
 const N = 2200
 const STAGES = 4 // scroll runs 0..4: cloud → sphere(1) → ring(2) → ring, calling(3) → check(4)
+// Radius (scene units) that must stay inside the frame: the pulsing ring is the widest shape.
+const FIT_RADIUS = 1.8
+const FOV = 38
 const smooth = (t) => t * t * (3 - 2 * t)
 const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v))
 
@@ -67,7 +70,8 @@ export default function ScrollStory() {
     Object.assign(renderer.domElement.style, { width: '100%', height: '100%', display: 'block' })
     el.appendChild(renderer.domElement)
     const scene = new THREE.Scene()
-    const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 100)
+    const camera = new THREE.PerspectiveCamera(FOV, 1, 0.1, 100)
+    let fitZ = 5.6
     const group = new THREE.Group()
     scene.add(group)
 
@@ -87,7 +91,7 @@ export default function ScrollStory() {
     const cyan = new THREE.Color(dark ? '#4FD8FF' : '#0090B8')
     const green = new THREE.Color(dark ? '#34D17A' : '#16793F')
     const signal = Array.from({ length: 3 }, (_, i) => {
-      const m = new THREE.Mesh(new THREE.TorusGeometry(1.5, 0.012, 8, 160),
+      const m = new THREE.Mesh(new THREE.TorusGeometry(1.45, 0.012, 8, 160),
         new THREE.MeshBasicMaterial({ color: i % 2 ? cyan : violet, transparent: true, opacity: 0 }))
       scene.add(m)
       return m
@@ -97,6 +101,10 @@ export default function ScrollStory() {
       renderer.setSize(el.clientWidth, el.clientHeight, false)
       camera.aspect = el.clientWidth / Math.max(el.clientHeight, 1)
       camera.updateProjectionMatrix()
+      // Back the camera off until FIT_RADIUS fits the narrower side of the frame,
+      // so the shapes are never cut off, on a phone or a wide screen.
+      const halfFov = Math.tan(THREE.MathUtils.degToRad(FOV / 2))
+      fitZ = FIT_RADIUS / (halfFov * Math.min(1, camera.aspect))
     }
     const observer = new ResizeObserver(resize)
     observer.observe(el)
@@ -142,10 +150,10 @@ export default function ScrollStory() {
       group.rotation.x = (1 - flat) * 0.2
       // The call: rings ripple out and the camera pushes in.
       const calling = clamp(1 - Math.abs(shown - 3) * 1.6)
-      camera.position.z = 5.6 - calling * 0.8
+      camera.position.z = fitZ * (1 - calling * 0.08)
       signal.forEach((ring, i) => {
         const phase = (t / 1.8 + i / 3) % 1
-        ring.scale.setScalar(1 + phase * 1.4)
+        ring.scale.setScalar(1 + phase * 0.12) // stays inside the frame, fading out as it grows
         ring.material.opacity = calling * (1 - phase) * 0.6
       })
 
@@ -188,14 +196,15 @@ export default function ScrollStory() {
     <section ref={section} className="relative h-[500vh]" aria-label="How Jarvis works">
       <div className="sticky top-0 grid h-[100dvh] items-center overflow-hidden lg:grid-cols-2">
         <div aria-hidden className="pointer-events-none absolute left-1/2 top-1/2 h-[36rem] w-[36rem] -translate-x-1/2 -translate-y-1/2 rounded-full bg-brand/15 blur-[120px] lg:left-3/4" />
-        <div ref={stage} className="absolute inset-0 lg:relative lg:order-2 lg:h-full" aria-hidden="true" />
-        <div className="relative z-10 mx-auto h-56 w-full max-w-xl self-end px-6 pb-16 text-center lg:order-1 lg:self-center lg:pb-0 lg:text-left">
+        <div ref={stage} className="absolute inset-x-0 top-0 bottom-64 sm:bottom-72 lg:relative lg:inset-auto lg:order-2 lg:h-full"
+          aria-hidden="true" />
+        <div className="relative z-10 mx-auto h-56 w-full max-w-xl self-end px-6 pb-12 text-center sm:pb-16 lg:order-1 lg:self-center lg:pb-0 lg:text-left">
           {CHAPTERS.map((c, i) => (
             <div key={c.title} ref={(n) => { captions.current[i] = n }} className="absolute inset-x-6 lg:inset-x-0 lg:left-16"
               style={{ opacity: 0 }}>
               <p className="text-sm font-medium uppercase tracking-[0.2em] text-brand-soft">Step {i + 1} of 4</p>
-              <h2 className="mt-3 font-display text-4xl font-extrabold leading-tight text-ink-100 sm:text-6xl">{c.title}</h2>
-              <p className="mt-4 text-lg text-ink-300 sm:text-xl">{c.body}</p>
+              <h2 className="mt-3 font-display text-3xl font-extrabold leading-tight text-ink-100 sm:text-5xl xl:text-6xl">{c.title}</h2>
+              <p className="mt-4 text-base text-ink-300 sm:text-lg xl:text-xl">{c.body}</p>
             </div>
           ))}
         </div>
