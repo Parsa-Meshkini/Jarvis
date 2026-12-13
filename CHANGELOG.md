@@ -10,7 +10,7 @@ What changed, newest first. Each line links to the pull request with the details
 - **Subscribe to your bookings** in any calendar app with a private `.ics` link ([#25](https://github.com/Parsa-Meshkini/Jarvis/pull/25))
 - **Search your requests** and page back through older ones ([#32](https://github.com/Parsa-Meshkini/Jarvis/pull/32))
 - **Try again** on failed or partly done tasks ([#28](https://github.com/Parsa-Meshkini/Jarvis/pull/28))
-- **Notes on bookings** ([#73](https://github.com/Parsa-Meshkini/Jarvis/pull/73)) and **repeat any booking** every N weeks, or stop a series ([#72](https://github.com/Parsa-Meshkini/Jarvis/pull/72), [#71](https://github.com/Parsa-Meshkini/Jarvis/pull/71))
+- **Notes on bookings** ([#73](https://github.com/Parsa-Meshkini/Jarvis/pull/73)), read out in the morning briefing ([#84](https://github.com/Parsa-Meshkini/Jarvis/pull/84)) and copied to the Google Calendar event ([#85](https://github.com/Parsa-Meshkini/Jarvis/pull/85)) and **repeat any booking** every N weeks, or stop a series ([#72](https://github.com/Parsa-Meshkini/Jarvis/pull/72), [#71](https://github.com/Parsa-Meshkini/Jarvis/pull/71))
 - **Download your data or delete your account** from the Memory tab ([#22](https://github.com/Parsa-Meshkini/Jarvis/pull/22))
 - Call history stays for 30 days instead of 24 hours ([#24](https://github.com/Parsa-Meshkini/Jarvis/pull/24)), with filters for Jarvis's calls and messages ([#50](https://github.com/Parsa-Meshkini/Jarvis/pull/50))
 - **Change the day or time** on the approval card before Jarvis calls ([#49](https://github.com/Parsa-Meshkini/Jarvis/pull/49)); the new slot is checked against your calendar after booking ([#69](https://github.com/Parsa-Meshkini/Jarvis/pull/69))
@@ -26,6 +26,7 @@ What changed, newest first. Each line links to the pull request with the details
 - A number that keeps calling the screening line is rejected ([#47](https://github.com/Parsa-Meshkini/Jarvis/pull/47))
 
 ### Security and privacy
+- The public calendar feed is rate limited ([#87](https://github.com/Parsa-Meshkini/Jarvis/pull/87)), and the dashboard warns if Twilio signature checks are turned off ([#88](https://github.com/Parsa-Meshkini/Jarvis/pull/88))
 - Google sign-in only links to an account when Google says the email is verified ([#80](https://github.com/Parsa-Meshkini/Jarvis/pull/80))
 - Deleted accounts' sign-in tokens stop working everywhere ([#23](https://github.com/Parsa-Meshkini/Jarvis/pull/23))
 - Security headers on every response ([#30](https://github.com/Parsa-Meshkini/Jarvis/pull/30))
@@ -38,11 +39,12 @@ What changed, newest first. Each line links to the pull request with the details
 - Dependabot opens update PRs weekly ([#53](https://github.com/Parsa-Meshkini/Jarvis/pull/53))
 
 ### Reliability
+- A crash in the dashboard shows Reload instead of a blank page ([#86](https://github.com/Parsa-Meshkini/Jarvis/pull/86))
 - OpenAI requests time out after 12 seconds with one retry instead of 10 minutes ([#77](https://github.com/Parsa-Meshkini/Jarvis/pull/77))
 - Tasks left stuck by a restart are marked failed so they can be retried ([#34](https://github.com/Parsa-Meshkini/Jarvis/pull/34))
 - Tasks still run when the background worker is down ([#37](https://github.com/Parsa-Meshkini/Jarvis/pull/37)), and the dashboard says so ([#39](https://github.com/Parsa-Meshkini/Jarvis/pull/39))
 - CI runs the tests against Postgres and Redis as well as SQLite ([#38](https://github.com/Parsa-Meshkini/Jarvis/pull/38))
-- Dashboard tests with Vitest ([#75](https://github.com/Parsa-Meshkini/Jarvis/pull/75), [#76](https://github.com/Parsa-Meshkini/Jarvis/pull/76)), backend tests for the LLM layer, Google Calendar, voices, sign-in, task failures and the public URL ([#77](https://github.com/Parsa-Meshkini/Jarvis/pull/77), [#78](https://github.com/Parsa-Meshkini/Jarvis/pull/78), [#79](https://github.com/Parsa-Meshkini/Jarvis/pull/79), [#80](https://github.com/Parsa-Meshkini/Jarvis/pull/80), [#81](https://github.com/Parsa-Meshkini/Jarvis/pull/81)); CI keeps backend coverage at 85% or more ([#82](https://github.com/Parsa-Meshkini/Jarvis/pull/82), currently 89%)
+- Dashboard tests with Vitest ([#75](https://github.com/Parsa-Meshkini/Jarvis/pull/75), [#76](https://github.com/Parsa-Meshkini/Jarvis/pull/76), [#89](https://github.com/Parsa-Meshkini/Jarvis/pull/89)), backend tests for the LLM layer, Google Calendar, voices, sign-in, task failures and the public URL ([#77](https://github.com/Parsa-Meshkini/Jarvis/pull/77), [#78](https://github.com/Parsa-Meshkini/Jarvis/pull/78), [#79](https://github.com/Parsa-Meshkini/Jarvis/pull/79), [#80](https://github.com/Parsa-Meshkini/Jarvis/pull/80), [#81](https://github.com/Parsa-Meshkini/Jarvis/pull/81)); CI keeps backend coverage at 85% or more ([#82](https://github.com/Parsa-Meshkini/Jarvis/pull/82), currently 89%)
 
 ### Polish
 - Pages load as separate chunks: a smaller first download ([#45](https://github.com/Parsa-Meshkini/Jarvis/pull/45))
