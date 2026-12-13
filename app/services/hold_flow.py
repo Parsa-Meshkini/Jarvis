@@ -26,7 +26,6 @@ from app.core.config import settings
 from app.core.public_url import get_public_url
 from app.services import voice_calls
 from app.services.llm_service import LLMError, complete_json
-from app.services.task_runner import finish_call
 
 logger = logging.getLogger(__name__)
 
@@ -283,4 +282,5 @@ async def finish(call: dict, final_status: str) -> None:
             "stuck": f"Got stuck in {business}'s phone menu",
         }.get(final_status, f"The call with {business} ended before a person answered")
         outcome = {"status": "failed", "message": message}
-    await finish_call(call.get("task_id"), call.get("step_position"), outcome=outcome)
+    from app.services import call_flow
+    await call_flow.finish_call(call.get("task_id"), call.get("step_position"), outcome=outcome)
