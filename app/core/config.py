@@ -86,6 +86,16 @@ class Settings(BaseSettings):
     SECRET_KEY: str = ""
     TOKEN_EXPIRE_DAYS: int = 30
 
+    # Rate limits (requests per window; 0 turns a limit off). Login is counted per
+    # IP and email, sign-up per IP, commands per account since each one costs an
+    # OpenAI call and can lead to phone calls.
+    LOGIN_RATE_LIMIT:    int = 10
+    LOGIN_RATE_WINDOW:   int = 15 * 60
+    REGISTER_RATE_LIMIT: int = 5
+    REGISTER_RATE_WINDOW: int = 60 * 60
+    COMMAND_RATE_LIMIT:  int = 30
+    COMMAND_RATE_WINDOW: int = 60 * 60
+
     @cached_property
     def jwt_secret(self) -> str:
         if self.SECRET_KEY:

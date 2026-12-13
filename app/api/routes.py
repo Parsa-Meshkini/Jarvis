@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.agents.memory import delete_preference, get_all_preferences, save_preference
+from app.core import ratelimit
 from app.core.config import settings
 from app.database import get_db
 from app.models import Task, TaskStatus
@@ -41,6 +42,10 @@ async def command(
     db: AsyncSession = Depends(get_db),
     user: dict = Depends(get_current_user),
 ):
+    await ratelimit.enforce(
+        "command", user["sub"], settings.COMMAND_RATE_LIMIT, settings.COMMAND_RATE_WINDOW,
+        "You've sent a lot of requests, give Jarvis a few minutes",
+    )
     task = Task(user_id=user["sub"], user_request=body.user_input, status=TaskStatus.QUEUED.value)
     db.add(task)
     await db.commit()

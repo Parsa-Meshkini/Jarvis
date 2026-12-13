@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.memory import get_all_preferences, save_preference
+from app.core import ratelimit
 from app.core.config import settings
 from app.database import get_db
 from app.models import User
@@ -69,7 +70,12 @@ def _session(user: User) -> dict:
 
 
 @router.post("/register")
-async def register(body: RegisterRequest, db: AsyncSession = Depends(get_db)):
+async def register(body: RegisterRequest, request: Request, db: AsyncSession = Depends(get_db)):
+    await ratelimit.enforce(
+        "register", ratelimit.client_ip(request),
+        settings.REGISTER_RATE_LIMIT, settings.REGISTER_RATE_WINDOW,
+        "Too many sign-ups from this network, try again later",
+    )
     if await get_user_by_email(body.email, db):
         raise HTTPException(status_code=409, detail="That email is already registered")
     user = await create_user(body.name, body.email, body.password, db)
@@ -77,7 +83,12 @@ async def register(body: RegisterRequest, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/login")
-async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
+async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
+    attempt = f"{ratelimit.client_ip(request)}:{body.email.strip().lower()}"
+    await ratelimit.enforce(
+        "login", attempt, settings.LOGIN_RATE_LIMIT, settings.LOGIN_RATE_WINDOW,
+        "Too many sign-in attempts, try again in a few minutes",
+    )
     user = await get_user_by_email(body.email, db)
     if user and body.password == LEGACY_GOOGLE_PASSWORD and verify_password(body.password, user.password):
         # Close the old Google-placeholder password for good.
@@ -88,6 +99,7 @@ async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
         if user and user.password is None:
             raise HTTPException(status_code=401, detail="This account uses Google sign-in")
         raise HTTPException(status_code=401, detail="Invalid email or password")
+    await ratelimit.clear("login", attempt)
     return _session(user)
 
 
