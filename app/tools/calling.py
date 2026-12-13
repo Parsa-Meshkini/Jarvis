@@ -1,4 +1,4 @@
-"""Phone-call tools: book, ask a question, reschedule, cancel.
+"""Phone-call tools: book, ask a question, get quotes, check stock, reschedule, cancel.
 
 Each tool prepares the call details, then either places a real Twilio call
 (the conversation runs in app/services/call_flow.py via webhooks) or, without
@@ -19,7 +19,7 @@ from app.tools.timeparse import friendly_time, parse_date
 logger = logging.getLogger(__name__)
 
 RESERVATION_WORDS = {"table", "reservation", "dinner", "lunch", "brunch", "breakfast"}
-CALL_TOOLS = ("call_business", "ask_business", "get_quotes", "reschedule_booking", "cancel_booking")
+CALL_TOOLS = ("call_business", "ask_business", "get_quotes", "check_stock", "reschedule_booking", "cancel_booking")
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -72,24 +72,37 @@ def spoken_day(value: str | None) -> str:
 
 # ── Preparing a call ──────────────────────────────────────────────────────────
 
+def _places_to_call(params: dict, one_per_business: bool) -> list[dict]:
+    """The places from search_places to call one after another (top pick first), with a phone number."""
+    found = [{"name": params.get("business_name"), "phone_number": params.get("phone_number"),
+              "address": params.get("address")}] + list(params.get("alternatives") or [])
+    reachable = [p for p in found if p.get("name") and (p.get("phone_number") or settings.TEST_BUSINESS_PHONE)]
+    count = max(1, min(_int(params.get("count")) or 3, 5))
+    if not one_per_business:
+        numbers, places = set(), []
+        for place in reachable:
+            number = place.get("phone_number") or place["name"]
+            if number not in numbers:
+                numbers.add(number)
+                places.append(place)
+        return places[:count]
+    # Branches of one chain usually quote the same price, compare different businesses first.
+    seen, distinct, repeats = set(), [], []
+    for place in reachable:
+        key = place["name"].lower().strip()
+        (repeats if key in seen else distinct).append(place)
+        seen.add(key)
+    # A second branch of a chain adds nothing once there are two different businesses to compare.
+    return (distinct if len(distinct) >= 2 else distinct + repeats)[:count]
+
+
 async def prepare(tool: str, params: dict) -> dict:
     """The call record fields for a tool invocation, or {"status": "error"/"skipped", ...}."""
     user_id = params.get("user_id")
     common = {"user_id": user_id, "task_id": params.get("task_id"), "step_position": params.get("step_position")}
 
     if tool == "get_quotes":
-        found = [{"name": params.get("business_name"), "phone_number": params.get("phone_number"),
-                  "address": params.get("address")}] + list(params.get("alternatives") or [])
-        reachable = [p for p in found if p.get("name") and (p.get("phone_number") or settings.TEST_BUSINESS_PHONE)]
-        count = max(1, min(_int(params.get("count")) or 3, 5))
-        # Branches of one chain usually quote the same price, compare different businesses first.
-        seen, distinct, repeats = set(), [], []
-        for place in reachable:
-            key = place["name"].lower().strip()
-            (repeats if key in seen else distinct).append(place)
-            seen.add(key)
-        # A second branch of a chain adds nothing once there are two different businesses to compare.
-        places = (distinct if len(distinct) >= 2 else distinct + repeats)[:count]
+        places = _places_to_call(params, one_per_business=True)
         question = (params.get("question") or "").strip()
         if not places:
             return {"status": "skipped", "message": "No places with a phone number to call"}
@@ -101,6 +114,22 @@ async def prepare(tool: str, params: dict) -> dict:
             "service": params.get("service") or "quote",
             "business_name": first["name"], "business_phone": first.get("phone_number"), "address": first.get("address"),
             "date": params.get("date"), "time": friendly_time(params.get("time")),
+            "quote_queue": places[1:], "quotes": [], "quote_total": len(places), "alternatives": [],
+        }
+
+    if tool == "check_stock":
+        # Branches of one chain stock differently, so every store counts here.
+        places = _places_to_call(params, one_per_business=False)
+        item = (params.get("item") or params.get("service") or "").strip()
+        if not places:
+            return {"status": "skipped", "message": "No stores with a phone number to call"}
+        if not item:
+            return {"status": "error", "message": "No item to ask about"}
+        first = places[0]
+        return {
+            **common, "purpose": "stock", "item": item, "service": item,
+            "question": (params.get("question") or "").strip() or f"do you have {item} in stock?",
+            "business_name": first["name"], "business_phone": first.get("phone_number"), "address": first.get("address"),
             "quote_queue": places[1:], "quotes": [], "quote_total": len(places), "alternatives": [],
         }
 
@@ -175,6 +204,10 @@ def describe(call: dict) -> str:
         names = [business] + [q["name"] for q in call.get("quote_queue", [])]
         listed = ", ".join(names[:-1]) + f" and {names[-1]}" if len(names) > 1 else names[0]
         return f"Call {listed} one after another and ask: “{call['question']}”"
+    if purpose == "stock":
+        names = [business] + [q["name"] for q in call.get("quote_queue", [])]
+        listed = ", ".join(names[:-1]) + f" and {names[-1]}" if len(names) > 1 else names[0]
+        return f"Call {listed} one after another to check if they have {call['item']} in stock"
     if purpose == "cancel":
         return f"Call {business} to cancel your {call['service']} on {spoken_day(call['original_date'])} at {call['original_time']}"
     if purpose == "reschedule":
@@ -262,6 +295,20 @@ async def _simulate(call: dict) -> dict:
                    "answer": "(simulated quote)"} for i, n in enumerate(names)]
         return {**base, "status": "quoted", "quotes": quotes,
                 "message": f"Simulated quotes from {len(quotes)} places, set Twilio keys to really call"}
+    if purpose == "stock":
+        names = [business] + [q["name"] for q in call.get("quote_queue", [])]
+        samples = [
+            {"status": "checked", "in_stock": True, "price": "$499", "can_hold": True,
+             "notes": "(simulated) Two left, they can hold one until closing"},
+            {"status": "checked", "in_stock": False, "price": None, "can_hold": None,
+             "notes": "(simulated) Sold out, more expected next week"},
+            {"status": "no_answer", "in_stock": None, "price": None, "can_hold": None,
+             "notes": "(simulated) Didn't answer"},
+        ]
+        from app.services.call_flow import sort_stores
+        stores = sort_stores([{"business": n, **samples[i % len(samples)]} for i, n in enumerate(names)])
+        return {**base, "status": "checked", "item": call["item"], "stores": stores,
+                "message": f"Simulated stock check of {len(stores)} stores, set Twilio keys to really call"}
     if purpose == "inquire":
         return {**base, "status": "answered", "answer": "(simulated) Yes, they can help with that.",
                 "message": f"Simulated call, set Twilio keys to really ask {business}"}
@@ -291,6 +338,10 @@ async def call_business(params: dict) -> dict:
 
 async def get_quotes(params: dict) -> dict:
     return await _run("get_quotes", params)
+
+
+async def check_stock(params: dict) -> dict:
+    return await _run("check_stock", params)
 
 
 async def ask_business(params: dict) -> dict:
