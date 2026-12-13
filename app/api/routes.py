@@ -1,7 +1,9 @@
+import asyncio
+import hashlib
 import logging
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
@@ -15,6 +17,7 @@ from app.core.config import settings
 from app.core.public_url import get_public_url
 from app.database import get_db
 from app.models import Task, TaskStatus, User
+from app.models.models import utcnow
 from app.services.auth_service import get_current_user
 from app.services import bookings, briefing, calendar_feed, screening, voices
 from app.services.task_runner import approve_task, decline_task, run_task
@@ -44,6 +47,13 @@ async def command(
     db: AsyncSession = Depends(get_db),
     user: dict = Depends(get_current_user),
 ):
+    # A double click or a resent form shouldn't become two tasks (and two calls).
+    fingerprint = hashlib.sha256(" ".join(body.user_input.lower().split()).encode()).hexdigest()[:16]
+    first, _ = await ratelimit.allow("command-dupe", f"{user['sub']}:{fingerprint}", 1, DUPLICATE_WINDOW)
+    if not first and (earlier := await _recent_same_request(db, user["sub"], body.user_input)):
+        return {"task_id": str(earlier.id), "status": earlier.status, "request": earlier.user_request,
+                "duplicate": True}
+
     await ratelimit.enforce(
         "command", user["sub"], settings.COMMAND_RATE_LIMIT, settings.COMMAND_RATE_WINDOW,
         "You've sent a lot of requests, give Jarvis a few minutes",
@@ -53,6 +63,26 @@ async def command(
     await db.commit()
     await _queue(request, background, str(task.id))
     return {"task_id": str(task.id), "status": TaskStatus.QUEUED.value, "request": body.user_input}
+
+
+# Seconds in which the same request again counts as a duplicate.
+DUPLICATE_WINDOW = 10
+
+
+async def _recent_same_request(db: AsyncSession, user_id: str, text: str) -> Task | None:
+    """The task a duplicate request refers to. The first one may still be committing, so look a few times."""
+    since = utcnow() - timedelta(seconds=DUPLICATE_WINDOW)
+    wanted = " ".join(text.lower().split())
+    for attempt in range(5):
+        rows = (await db.execute(
+            select(Task).where(Task.user_id == user_id, Task.created_at >= since).order_by(Task.created_at.desc())
+        )).scalars().all()
+        for task in rows:
+            if " ".join(task.user_request.lower().split()) == wanted:
+                # Asking again after it failed is a retry, not a duplicate.
+                return None if task.status in (TaskStatus.FAILED.value, TaskStatus.PARTIAL.value) else task
+        await asyncio.sleep(0.1)
+    return None
 
 
 async def _queue(request: Request, background: BackgroundTasks, task_id: str) -> None:
