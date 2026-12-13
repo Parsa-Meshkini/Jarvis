@@ -2,6 +2,7 @@
 import json
 import logging
 import uuid
+from datetime import timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
@@ -9,7 +10,9 @@ from sqlalchemy.orm import selectinload
 from app.agents.executor import execute_plan, overall_status, summarize
 from app.agents.planner import plan_task
 from app.database import AsyncSessionLocal
+from app.core.config import settings
 from app.models import Task, TaskStatus, TaskStep
+from app.models.models import utcnow
 from app.services.llm_service import LLMError
 
 logger = logging.getLogger(__name__)
@@ -22,6 +25,33 @@ async def _load(db, task_id: str) -> Task | None:
         return None
     result = await db.execute(select(Task).options(selectinload(Task.steps)).where(Task.id == key))
     return result.scalar_one_or_none()
+
+
+IN_FLIGHT = (TaskStatus.QUEUED.value, TaskStatus.PLANNING.value, TaskStatus.EXECUTING.value)
+STALE_MESSAGE = "Jarvis stopped while working on this (it was probably restarted). Try again."
+
+
+async def fail_stale_tasks() -> int:
+    """Mark tasks stuck mid-run (the process running them died) as failed, so the user can retry.
+
+    Planning and running a plan take seconds; calls run separately and don't keep a
+    task in these states, so anything untouched for STALE_TASK_MINUTES is stuck.
+    """
+    cutoff = utcnow() - timedelta(minutes=max(settings.STALE_TASK_MINUTES, 1))
+    async with AsyncSessionLocal() as db:
+        stale = (await db.execute(
+            select(Task).options(selectinload(Task.steps))
+            .where(Task.status.in_(IN_FLIGHT), Task.updated_at < cutoff)
+        )).scalars().all()
+        for task in stale:
+            task.status, task.error = TaskStatus.FAILED.value, STALE_MESSAGE
+            for step in task.steps:
+                if step.status == "pending":
+                    step.status = "skipped"
+        await db.commit()
+    if stale:
+        logger.warning("Marked %d stuck task(s) as failed", len(stale))
+    return len(stale)
 
 
 def _rows_as_results(task: Task) -> list[dict]:
