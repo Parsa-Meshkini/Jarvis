@@ -27,7 +27,7 @@ async def lifespan(app: FastAPI):
     try:
         app.state.arq = await create_pool(RedisSettings.from_dsn(settings.REDIS_URL), retry=1)
     except Exception as exc:
-        logger.warning("Task queue unavailable (%s) — tasks will run inside the API process", exc)
+        logger.warning("Task queue unavailable (%s), tasks will run inside the API process", exc)
         app.state.arq = None
     yield
     if app.state.arq is not None:

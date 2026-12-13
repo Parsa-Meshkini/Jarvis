@@ -1,4 +1,4 @@
-"""check_calendar / add_to_calendar — Google Calendar.
+"""check_calendar / add_to_calendar, Google Calendar.
 
 Credentials, in order of preference:
 1. The user's own Google account (refresh token saved at Google sign-in) → their primary calendar.
@@ -87,7 +87,7 @@ async def check_calendar(params: dict) -> dict:
         return {
             "status": "success", "simulated": True, "available": True,
             "date": day.isoformat(), "time_range": window_label or "day", "busy_slots": [],
-            "message": f"Assumed free on {window_text} — connect Google Calendar for real availability",
+            "message": f"Assumed free on {window_text}, connect Google Calendar for real availability",
         }
 
     service, calendar_id, source = calendar
@@ -142,7 +142,7 @@ async def add_to_calendar(params: dict) -> dict:
     if calendar is None:
         return {
             "status": "created", "simulated": True, "title": title, "start": start.isoformat(),
-            "message": f"Would add '{title}' on {start:%a %b %d at %H:%M} — connect Google Calendar to save it",
+            "message": f"Would add '{title}' on {start:%a %b %d at %H:%M}, connect Google Calendar to save it",
         }
 
     service_client, calendar_id, source = calendar

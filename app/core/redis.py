@@ -26,7 +26,7 @@ async def get_redis() -> Redis | None:
             await _client.ping()
             _available = True
         except Exception as exc:
-            logger.warning("Redis unavailable at %s (%s) — using in-process state", settings.REDIS_URL, exc)
+            logger.warning("Redis unavailable at %s (%s), using in-process state", settings.REDIS_URL, exc)
             _available = False
             return None
     return _client

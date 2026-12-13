@@ -46,7 +46,7 @@ def _destination(found_number: str | None) -> tuple[str | None, str]:
     if found_number and settings.ALLOW_REAL_BUSINESS_CALLS:
         return found_number, found_number
     if found_number:
-        return None, "Calling real businesses is turned off — set ALLOW_REAL_BUSINESS_CALLS=true or TEST_BUSINESS_PHONE"
+        return None, "Calling real businesses is turned off, set ALLOW_REAL_BUSINESS_CALLS=true or TEST_BUSINESS_PHONE"
     return None, "No phone number was found for this business"
 
 
@@ -82,7 +82,7 @@ async def prepare(tool: str, params: dict) -> dict:
                   "address": params.get("address")}] + list(params.get("alternatives") or [])
         reachable = [p for p in found if p.get("name") and (p.get("phone_number") or settings.TEST_BUSINESS_PHONE)]
         count = max(1, min(_int(params.get("count")) or 3, 5))
-        # Branches of one chain usually quote the same price — compare different businesses first.
+        # Branches of one chain usually quote the same price, compare different businesses first.
         seen, distinct, repeats = set(), [], []
         for place in reachable:
             key = place["name"].lower().strip()
@@ -125,7 +125,7 @@ async def prepare(tool: str, params: dict) -> dict:
                 return {"status": "error", "message": "No question to ask"}
             return {**fields, "purpose": "inquire", "question": question, "alternatives": []}
         service = (params.get("service") or "").lower()
-        # Only restaurant tables are reservations — the planner sometimes adds party_size to haircuts.
+        # Only restaurant tables are reservations, the planner sometimes adds party_size to haircuts.
         kind = "reservation" if params.get("kind") == "reservation" or service in RESERVATION_WORDS else "appointment"
         party = party if kind == "reservation" else None
         return {
@@ -214,7 +214,7 @@ async def place_call(**fields) -> dict:
     public_url = await get_public_url()
     if not public_url:
         return {"status": "error", "business": business,
-                "message": "No public URL for Twilio webhooks — set PUBLIC_URL or run ngrok"}
+                "message": "No public URL for Twilio webhooks, set PUBLIC_URL or run ngrok"}
 
     call = await voice_calls.create_call(**fields, to_number=to_number,
                                          client_name=await _client_name(fields.get("user_id")),
@@ -242,9 +242,9 @@ async def place_call(**fields) -> dict:
         return {"status": "error", "business": business, "message": f"Could not place the call: {exc}"}
 
     await voice_calls.update_call(cid, call_sid=twilio_call.sid, status="calling")
-    logger.info("Calling %s (%s) — call %s", business, fields["purpose"], cid)
+    logger.info("Calling %s (%s), call %s", business, fields["purpose"], cid)
     return {"status": "calling", "call_id": cid, "business": business,
-            "message": f"Calling {business} now — follow along in Calls"}
+            "message": f"Calling {business} now, follow along in Calls"}
 
 
 async def _simulate(call: dict) -> dict:
@@ -255,10 +255,10 @@ async def _simulate(call: dict) -> dict:
         quotes = [{"business": n, "price": f"${55 + 10 * i}", "earliest": "tomorrow morning", "status": "quoted",
                    "answer": "(simulated quote)"} for i, n in enumerate(names)]
         return {**base, "status": "quoted", "quotes": quotes,
-                "message": f"Simulated quotes from {len(quotes)} places — set Twilio keys to really call"}
+                "message": f"Simulated quotes from {len(quotes)} places, set Twilio keys to really call"}
     if purpose == "inquire":
         return {**base, "status": "answered", "answer": "(simulated) Yes, they can help with that.",
-                "message": f"Simulated call — set Twilio keys to really ask {business}"}
+                "message": f"Simulated call, set Twilio keys to really ask {business}"}
     if purpose == "cancel":
         await bookings.update_booking(call["booking_id"], status="cancelled")
         return {**base, "status": "cancelled", "message": f"Simulated cancellation with {business}"}
@@ -267,7 +267,7 @@ async def _simulate(call: dict) -> dict:
         return {**base, "status": "booked", "booked_time": call["time"], "date": call["date"],
                 "message": f"Simulated reschedule with {business}"}
     return {**base, "status": "booked", "booked_time": call["time"], "date": call["date"],
-            "message": f"Simulated: {describe(call)} — set Twilio keys for real calls"}
+            "message": f"Simulated: {describe(call)}, set Twilio keys for real calls"}
 
 
 async def _run(tool: str, params: dict) -> dict:

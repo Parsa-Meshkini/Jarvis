@@ -29,7 +29,7 @@ class Task(Base):
     __tablename__ = "tasks"
 
     id:           Mapped[uuid.UUID]  = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    # Owner — the JWT "sub". Legacy rows may be NULL.
+    # Owner, the JWT "sub". Legacy rows may be NULL.
     user_id:      Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
     user_request: Mapped[str]        = mapped_column(Text, nullable=False)
     status:       Mapped[str]        = mapped_column(String(20), default=TaskStatus.QUEUED.value)

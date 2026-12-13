@@ -3,15 +3,15 @@ import * as THREE from 'three'
 
 /**
  * Apple-style scroll story: a pinned 3D scene that changes shape as you scroll.
- *   Meet Jarvis   — a scattered cloud gathers into the sphere
- *   It listens    — the sphere opens into the voice ring (the logo) and pulses
- *   It calls      — signal rings ripple outward, the camera pushes in
- *   It's booked   — the points re-form into a check mark
+ *   Meet Jarvis, a scattered cloud gathers into the sphere
+ *   It listens, the sphere opens into the voice ring (the logo) and pulses
+ *   It calls, signal rings ripple outward, the camera pushes in
+ *   It's booked, the points re-form into a check mark
  * Scrolling back plays it in reverse. Reduced motion gets the chapters as plain text.
  */
 const CHAPTERS = [
   { title: 'Meet Jarvis.', body: 'Your assistant for the errands that need a phone call.' },
-  { title: 'It listens.', body: 'Say what you need in plain words — Jarvis plans every step and checks your calendar.' },
+  { title: 'It listens.', body: 'Say what you need in plain words, Jarvis plans every step and checks your calendar.' },
   { title: 'It makes the call.', body: 'Jarvis phones the business, talks to a real person, and handles the back-and-forth.' },
   { title: "It's booked.", body: 'The time lands in your calendar with a reminder. You never picked up the phone.' },
 ]

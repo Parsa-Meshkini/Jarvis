@@ -1,14 +1,14 @@
 <p align="center">
-  <img src="frontend/public/banner.png" alt="Jarvis — the assistant that picks up the phone for you" width="720">
+  <img src="frontend/public/banner.png" alt="Jarvis, the assistant that picks up the phone for you" width="720">
 </p>
 
 # Jarvis
 
 [![CI](https://github.com/Parsa-Meshkini/Jarvis/actions/workflows/ci.yml/badge.svg)](https://github.com/Parsa-Meshkini/Jarvis/actions/workflows/ci.yml)
 
-**An AI assistant that makes phone calls for you.** Tell Jarvis what you need in one sentence — it finds the right place, checks your calendar, calls the business, talks to a real person, and books it. You approve every call and can listen in live.
+**An AI assistant that makes phone calls for you.** Tell Jarvis what you need in one sentence, it finds the right place, checks your calendar, calls the business, talks to a real person, and books it. You approve every call and can listen in live.
 
-> Work in progress — this README covers the current state of the project and will be replaced by a final one.
+> Work in progress, this README covers the current state of the project and will be replaced by a final one.
 
 ```
 You:     Book me a haircut tomorrow afternoon
@@ -23,21 +23,21 @@ Jarvis:  ✓ Search places     High Altitude Barbershop · ★ 5.0
 ## What it can do
 
 **Make calls on your behalf**
-- **Book** appointments — haircuts, dentists, anything with a phone number.
-- **Reserve** tables — "table for 4 Friday at 7pm, somewhere Italian".
-- **Get quotes** — calls up to 3 different places with the same question and shows a comparison table with the cheapest marked; book any of them in one tap.
-- **Ask a question** — "call the pharmacy and ask if they're open Sunday".
+- **Book** appointments, haircuts, dentists, anything with a phone number.
+- **Reserve** tables, "table for 4 Friday at 7pm, somewhere Italian".
+- **Get quotes**, calls up to 3 different places with the same question and shows a comparison table with the cheapest marked; book any of them in one tap.
+- **Ask a question**, "call the pharmacy and ask if they're open Sunday".
 - **Reschedule or cancel** anything it booked, by calling the business back.
-- **Repeat bookings** — "every 4 weeks"; Jarvis prepares the next one and asks you first.
+- **Repeat bookings**, "every 4 weeks"; Jarvis prepares the next one and asks you first.
 
-**Talk like a person** — the conversation is written by the model from the whole call, so Jarvis reacts, corrects itself when misunderstood, and checks what it heard ("Sorry, did you say 3pm?"). Hard rules stay in code: it only uses facts you gave it, sticks to your time window, never books without a confirmed time, and ends the call when someone says goodbye. If a place can't help, it tries the next one.
+**Talk like a person**, the conversation is written by the model from the whole call, so Jarvis reacts, corrects itself when misunderstood, and checks what it heard ("Sorry, did you say 3pm?"). Hard rules stay in code: it only uses facts you gave it, sticks to your time window, never books without a confirmed time, and ends the call when someone says goodbye. If a place can't help, it tries the next one.
 
 **Stay in control**
-- An **approval card** before every real call — nothing is dialled without your tap.
+- An **approval card** before every real call, nothing is dialled without your tap.
 - A **live transcript** of every call, plus a short summary afterwards.
 - **Test mode**: while `TEST_BUSINESS_PHONE` is set, every call rings *your* phone instead of the business.
 
-**Fit your day** — checks your Google Calendar before booking, adds confirmed bookings with free reminders, remembers your name, area and preferred times, and lets you pick Jarvis's voice. Type or speak commands.
+**Fit your day**, checks your Google Calendar before booking, adds confirmed bookings with free reminders, remembers your name, area and preferred times, and lets you pick Jarvis's voice. Type or speak commands.
 
 ## How it works
 
@@ -76,18 +76,18 @@ Only an OpenAI key is required. Anything else that's missing runs in **simulated
 | Feature | Variables | Where to get it |
 |---|---|---|
 | **Planning** (required) | `OPENAI_API_KEY` | platform.openai.com |
-| Real place search | `GOOGLE_MAPS_API_KEY` — enable *Places API (New)* | Google Cloud Console |
-| Google sign-in + your calendar | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` — enable the Calendar API; add `http://localhost:8000/auth/google/callback` as a redirect URI | Google Cloud Console |
+| Real place search | `GOOGLE_MAPS_API_KEY`, enable *Places API (New)* | Google Cloud Console |
+| Google sign-in + your calendar | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, enable the Calendar API; add `http://localhost:8000/auth/google/callback` as a redirect URI | Google Cloud Console |
 | Phone calls | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`, `NGROK_AUTHTOKEN` | console.twilio.com, dashboard.ngrok.com |
 | Natural voice (optional) | `ELEVENLABS_API_KEY` | elevenlabs.io |
-| Sessions | `SECRET_KEY` — any long random string | `python -c "import secrets; print(secrets.token_urlsafe(48))"` |
+| Sessions | `SECRET_KEY`, any long random string | `python -c "import secrets; print(secrets.token_urlsafe(48))"` |
 
 Every variable is described in [`.env.example`](.env.example). Never commit `.env` or Google service-account key files.
 
 ### Making real calls safely
 
-1. Set `TEST_BUSINESS_PHONE` to **your own number** — every call goes to you, and you play the business.
-2. **Twilio trial accounts** can only call verified numbers, and play a short trial message first — **press any key** after it, or Jarvis never gets to speak.
+1. Set `TEST_BUSINESS_PHONE` to **your own number**, every call goes to you, and you play the business.
+2. **Twilio trial accounts** can only call verified numbers, and play a short trial message first, **press any key** after it, or Jarvis never gets to speak.
 3. Only when you really want Jarvis to phone businesses: clear `TEST_BUSINESS_PHONE` and set `ALLOW_REAL_BUSINESS_CALLS=true`.
 4. For inbound calls (calling Jarvis yourself), point your Twilio number at the tunnel: `python scripts/update_twilio_webhook.py`.
 
@@ -115,11 +115,11 @@ pip install -r requirements-dev.txt
 docker compose up -d postgres redis
 
 python run.py                                   # API on :8000
-arq app.workers.agent_worker.WorkerSettings     # worker (optional — without it, tasks run in the API process)
+arq app.workers.agent_worker.WorkerSettings     # worker (optional, without it, tasks run in the API process)
 cd frontend && npm install && npm run dev       # dashboard on :3000
 ```
 
-Tests (no external service is ever called — OpenAI, Google and Twilio are mocked):
+Tests (no external service is ever called, OpenAI, Google and Twilio are mocked):
 
 ```bash
 docker compose up -d postgres redis
@@ -166,7 +166,7 @@ scripts/       Twilio helpers
 ## Known limitations
 
 - Calls are made one at a time; long hold queues and phone menus ("press 1 for…") aren't handled yet.
-- Speech recognition on calls can mishear — Jarvis checks unclear answers, but always review the transcript.
+- Speech recognition on calls can mishear, Jarvis checks unclear answers, but always review the transcript.
 - The name "JARVIS" belongs to Marvel. Fine for a personal project; a public launch would need its own name.
 
 ## License

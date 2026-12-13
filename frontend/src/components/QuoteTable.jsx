@@ -62,7 +62,7 @@ export default function QuoteTable({ taskId, output, onTaskStarted }) {
               </div>
               <div className="shrink-0 text-right">
                 <p className={`font-display text-lg font-semibold ${q.status === 'quoted' ? 'text-ink-100' : 'text-ink-500'}`}>
-                  {q.status === 'quoted' ? q.price || '—' : '—'}
+                  {q.status === 'quoted' ? q.price || ', ' : ', '}
                 </p>
                 {q.status === 'quoted' && onTaskStarted && booking !== i && (
                   <button type="button" className="text-xs font-medium text-brand-soft hover:underline" onClick={() => setBooking(i)}>

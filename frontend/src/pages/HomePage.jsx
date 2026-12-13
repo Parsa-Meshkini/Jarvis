@@ -19,8 +19,8 @@ const SCENARIOS = [
     done: 'Table for 4 at Cabotto’s, Friday 7pm' },
   { id: 'quotes', label: 'Compare quotes', request: 'Get me quotes for an oil change nearby', steps: [
     [MapPin, 'search_places', '3 different shops'], [Phone, 'call · Mr. Lube', '$79 · tomorrow 9am'],
-    [Phone, 'call · Great Canadian', '$65 · today 4pm'], [Phone, 'call · Jiffy', 'no answer — moved on']],
-    done: 'Cheapest: Great Canadian, $65 — tap to book' },
+    [Phone, 'call · Great Canadian', '$65 · today 4pm'], [Phone, 'call · Jiffy', 'no answer, moved on']],
+    done: 'Cheapest: Great Canadian, $65, tap to book' },
   { id: 'ask', label: 'Ask', request: 'Call the pharmacy and ask if they’re open Sunday', steps: [
     [MapPin, 'search_places', 'Shoppers Drug Mart · 0.4 km'], [Phone, 'ask_business', '“Yes, 10 to 6 on Sundays”']],
     done: 'Open Sunday, 10am–6pm' },
@@ -30,7 +30,7 @@ const SCENARIOS = [
 ]
 
 const FEATURES = [
-  { icon: Sparkles, title: 'Plans for you', text: 'Turns one sentence into concrete steps — what to search, when you’re free, who to call.' },
+  { icon: Sparkles, title: 'Plans for you', text: 'Turns one sentence into concrete steps, what to search, when you’re free, who to call.' },
   { icon: MapPin, title: 'Finds real places', text: 'Searches Google Maps near you and picks the best-rated option, phone number included.' },
   { icon: Phone, title: 'Makes the call', text: 'Phones the business, handles the back-and-forth, and you can read along live.' },
   { icon: CalendarCheck, title: 'Respects your calendar', text: 'Checks your Google Calendar first and adds the booking once it’s confirmed.' },
@@ -83,7 +83,7 @@ function Showcase() {
   return (
     <section className="relative mx-auto max-w-4xl px-4 py-24 sm:px-6" aria-labelledby="showcase">
       <h2 id="showcase" className="text-center font-display text-3xl font-bold text-ink-100 sm:text-4xl">One sentence. Any errand.</h2>
-      <p className="mx-auto mt-3 max-w-xl text-center text-ink-300">Jarvis books, reserves, compares, asks and reschedules — here’s what each looks like.</p>
+      <p className="mx-auto mt-3 max-w-xl text-center text-ink-300">Jarvis books, reserves, compares, asks and reschedules, here’s what each looks like.</p>
       <div role="tablist" aria-label="Examples" className="mt-8 flex flex-wrap justify-center gap-2">
         {SCENARIOS.map((s, i) => (
           <button key={s.id} type="button" role="tab" aria-selected={i === index} onClick={() => setIndex(i)}
@@ -137,7 +137,7 @@ export default function HomePage() {
               The assistant that <span className="text-gradient">picks up the phone</span> for you
             </h1>
             <p className="mx-auto mt-6 max-w-xl animate-fade-up text-lg text-ink-300 lg:mx-0">
-              Tell Jarvis what you need. It finds the right place, checks your calendar, calls to book, and saves it — while you get on with your day.
+              Tell Jarvis what you need. It finds the right place, checks your calendar, calls to book, and saves it, while you get on with your day.
             </p>
             <div className="mt-9 flex animate-fade-up flex-wrap justify-center gap-3 lg:justify-start">
               <Link to={cta} className="btn-primary px-6 py-3 text-[15px]">

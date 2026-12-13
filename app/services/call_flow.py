@@ -1,10 +1,10 @@
 """What Jarvis says on a call, how it answers, and what happens when the call ends.
 
 A call has a purpose:
-  book        — book an appointment or reserve a table
-  reschedule  — move an existing booking
-  cancel      — cancel an existing booking
-  inquire     — ask one question and report the answer
+  book, book an appointment or reserve a table
+  reschedule, move an existing booking
+  cancel, cancel an existing booking
+  inquire, ask one question and report the answer
 
 The model writes each reply from the whole conversation so Jarvis sounds like a person
 and can recover when it's misunderstood; it only gets the facts below, and the rules
@@ -88,7 +88,7 @@ def opening(call: dict) -> str:
         question = call["question"].strip()
         if question[:1].isupper() and not question.startswith(("I ", "I'")):
             question = question[0].lower() + question[1:]
-        return f"{hello} I just had a quick question — {question}"
+        return f"{hello} I just had a quick question, {question}"
     if purpose == "cancel":
         return (f"{hello} I'm calling to cancel {_what(call)} that's booked for "
                 f"{spoken_date(call.get('original_date'))} at {call.get('original_time')}.")
@@ -107,7 +107,7 @@ GOALS = {
     "reschedule": "Move the existing {what} from {original} to {day}, {when}.",
     "cancel": "Cancel the existing {what} booked for {original}.",
     "inquire": "Ask: {question}",
-    "quote": "Get a quote — ask: {question}",
+    "quote": "Get a quote, ask: {question}",
 }
 
 
@@ -180,7 +180,7 @@ async def respond(call: dict, heard: str) -> tuple[str, dict, str | None]:
         out = await complete_json(CALL_PROMPT, json.dumps(payload), max_tokens=250, temperature=0.4)
     except LLMError as exc:
         logger.error("Call reply failed: %s", exc)
-        return "Sorry, I didn't quite catch that — could you say it again?", {}, None
+        return "Sorry, I didn't quite catch that, could you say it again?", {}, None
 
     reply = _clean(out.get("reply")) or "Sorry, could you say that again?"
     outcome = out.get("outcome") or "continue"
@@ -196,7 +196,7 @@ async def respond(call: dict, heard: str) -> tuple[str, dict, str | None]:
     if outcome == "unavailable" and purpose in ("book", "reschedule") and offered and not call.get("booked_time"):
         # The model gave up while the business had actually offered a time: take the closest one.
         best = _closest(offered, call.get("time") or "")
-        return (f"No problem — {best} works, then. Could you put us down for {best}?"), \
+        return (f"No problem, {best} works, then. Could you put us down for {best}?"), \
             {**patch, "booked_time": best, "outside_window": not fits_window(best, call.get("time") or ""),
              "asked_for_window": True}, None
     if outcome in ("unavailable", "wrong_business"):
@@ -210,16 +210,16 @@ async def respond(call: dict, heard: str) -> tuple[str, dict, str | None]:
             if not fits_window(offered, wanted) and not (call.get("asked_for_window") or patch.get("asked_for_window")):
                 # Ask once for the window the user wanted before settling for something else.
                 who = _name(call.get("client_name")) or "my client"
-                return (f"Hmm, {offered} is a little outside what {who} was hoping for — "
+                return (f"Hmm, {offered} is a little outside what {who} was hoping for, "
                         f"is there anything between {_window_text(wanted)}?"), {**patch, "asked_for_window": True}, None
             patch.update(booked_time=offered, outside_window=not fits_window(offered, wanted))
         if outcome != "booked" and (_sounds_like_goodbye(heard) or _sounds_like_goodbye(reply)):
             if patch.get("booked_time") or call.get("booked_time"):
-                return reply if _sounds_like_goodbye(reply) else "Perfect, thanks so much — bye!", patch, "booked"
-            return reply if _sounds_like_goodbye(reply) else "Thanks anyway — bye!", patch, "ended"
+                return reply if _sounds_like_goodbye(reply) else "Perfect, thanks so much, bye!", patch, "booked"
+            return reply if _sounds_like_goodbye(reply) else "Thanks anyway, bye!", patch, "ended"
         if outcome == "booked":
             if not (patch.get("booked_time") or call.get("booked_time")):
-                return "Great — just so I have it right, what time is that for?", patch, None
+                return "Great, just so I have it right, what time is that for?", patch, None
             # The model tends to call it booked the moment Jarvis accepts a time. Only end the
             # call once the business has confirmed: either a time agreed on an earlier turn, or
             # their own words confirm a time ("you're booked for 6:30").
@@ -244,17 +244,17 @@ async def respond(call: dict, heard: str) -> tuple[str, dict, str | None]:
         if outcome == "answered" and known:
             return reply, patch, "answered"
         if purpose == "quote" and price and earliest:
-            # Got what we came for — wrap up instead of drifting into booking.
-            ending = reply if _sounds_like_goodbye(reply) else "Perfect, that's everything I needed — thanks so much! Bye."
+            # Got what we came for, wrap up instead of drifting into booking.
+            ending = reply if _sounds_like_goodbye(reply) else "Perfect, that's everything I needed, thanks so much! Bye."
             return ending, patch, "answered"
         if _sounds_like_goodbye(heard) or _sounds_like_goodbye(reply):
-            ending = reply if _sounds_like_goodbye(reply) else "Thanks so much — bye!"
+            ending = reply if _sounds_like_goodbye(reply) else "Thanks so much, bye!"
             return ending, patch, "answered" if known else "ended"
         return reply, patch, None
 
     if _sounds_like_goodbye(heard) or _sounds_like_goodbye(reply):
         # Someone said goodbye: end the call instead of asking another question.
-        ending = reply if _sounds_like_goodbye(reply) else "Thanks so much — bye!"
+        ending = reply if _sounds_like_goodbye(reply) else "Thanks so much, bye!"
         if purpose in ("book", "reschedule") and (patch.get("booked_time") or call.get("booked_time")):
             return ending, patch, "booked"
         return ending, patch, "ended"
@@ -293,7 +293,7 @@ async def _try_next_business(call: dict, reason: str) -> bool:
         return False
     await note_call_progress(call.get("task_id"), call.get("step_position"), status="calling",
                              call_id=result["call_id"], business=nxt.get("name"),
-                             message=f"{reason} — now calling {nxt.get('name')}")
+                             message=f"{reason}, now calling {nxt.get('name')}")
     return True
 
 
@@ -314,7 +314,7 @@ async def _booked(call: dict) -> None:
         # Only the requested window was checked before the call.
         free = await check_calendar({"user_id": user_id, "date": call.get("date"), "time_range": call["booked_time"]})
         if free.get("available") is False:
-            message += " — this clashes with something on your calendar"
+            message += ", this clashes with something on your calendar"
     title = (f"Table for {call.get('party_size') or 2}" if call.get("kind") == "reservation"
              else (call.get("service") or "Appointment").capitalize())
     calendar = await add_to_calendar({
@@ -342,7 +342,7 @@ def _quotes_summary(quotes: list[dict]) -> str:
     priced = [q for q in got if price_value(q.get("price")) is not None]
     best = min(priced, key=lambda q: price_value(q["price"])) if priced else None
     text = f"Got {len(got)} quote{'s' if len(got) != 1 else ''}"
-    return f"{text} — cheapest: {best['business']} ({best['price']})" if best else text
+    return f"{text}, cheapest: {best['business']} ({best['price']})" if best else text
 
 
 async def _next_quote(call: dict, final_status: str, reason: str) -> None:
@@ -369,7 +369,7 @@ async def _next_quote(call: dict, final_status: str, reason: str) -> None:
         if result.get("status") == "calling":
             await note_call_progress(call.get("task_id"), call.get("step_position"), status="calling",
                                      call_id=result["call_id"], quotes=quotes,
-                                     message=f"Got {len(quotes)} of {call.get('quote_total')} — now calling {nxt['name']}")
+                                     message=f"Got {len(quotes)} of {call.get('quote_total')}, now calling {nxt['name']}")
             return
         quotes.append({"business": nxt["name"], "status": "no_quote", "answer": result.get("message")})
 
@@ -408,7 +408,7 @@ async def finish(call: dict, final_status: str) -> None:
 
         spoke = len(call.get("transcript") or []) > 0
         if not spoke and final_status == "ended":
-            reason = ("The call ended before Jarvis could speak — on a Twilio trial account, "
+            reason = ("The call ended before Jarvis could speak, on a Twilio trial account, "
                       "press any key after the trial message")
         else:
             reason = {"unavailable": f"{call['business_name']} had no availability",

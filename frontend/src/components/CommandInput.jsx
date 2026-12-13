@@ -2,7 +2,7 @@ import { ArrowUp, Mic, Square } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Spinner } from './StatusBadge'
 
-// The browser's own speech recognition — free, no API key. Absent in Firefox.
+// The browser's own speech recognition, free, no API key. Absent in Firefox.
 const Recognition = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition)
 
 export default function CommandInput({ onSubmit, busy }) {

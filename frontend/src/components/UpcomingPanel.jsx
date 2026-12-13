@@ -48,7 +48,7 @@ function Booking({ booking, onStarted }) {
           )}
           {booking.repeat_every_weeks && (
             <p className="mt-1 flex items-center gap-1 text-xs text-ink-400">
-              <Repeat size={12} /> Every {booking.repeat_every_weeks} weeks — Jarvis asks you before booking the next one
+              <Repeat size={12} /> Every {booking.repeat_every_weeks} weeks, Jarvis asks you before booking the next one
             </p>
           )}
         </div>

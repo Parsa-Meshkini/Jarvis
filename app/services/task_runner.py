@@ -77,7 +77,7 @@ async def run_task(task_id: str) -> str:
             task.goal = (task.plan.get("goal") or "")[:255]
             if not task.plan.get("steps"):
                 task.status = TaskStatus.FAILED.value
-                task.error = f"Jarvis can't do that yet — {task.plan.get('goal')}"
+                task.error = f"Jarvis can't do that yet, {task.plan.get('goal')}"
                 await db.commit()
                 return task.status
 

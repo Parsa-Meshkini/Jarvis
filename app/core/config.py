@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     GOOGLE_MAPS_API_KEY: str = ""
     DEFAULT_LOCATION:    str = "Toronto, ON"
 
-    # Google Calendar — a shared service-account calendar, used when the user
+    # Google Calendar, a shared service-account calendar, used when the user
     # has not connected their own Google account.
     GOOGLE_CALENDAR_CREDENTIALS: str = ""
     GOOGLE_CALENDAR_ID:          str = ""
@@ -74,7 +74,7 @@ class Settings(BaseSettings):
         if self.SECRET_KEY:
             return self.SECRET_KEY
         logger.warning(
-            "SECRET_KEY is not set — using a random key. Sessions will not survive a restart."
+            "SECRET_KEY is not set, using a random key. Sessions will not survive a restart."
         )
         return secrets.token_urlsafe(48)
 

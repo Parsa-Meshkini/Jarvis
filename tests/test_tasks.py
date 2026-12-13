@@ -73,7 +73,7 @@ async def test_planner_gets_the_users_own_preferences(client, user, fake_llm):
 
 
 async def test_llm_failure_marks_task_failed(client, user, fake_llm):
-    fake_llm(error=LLMError("The AI service is rate limited — try again in a moment", rate_limited=True))
+    fake_llm(error=LLMError("The AI service is rate limited, try again in a moment", rate_limited=True))
     _, headers = user
     task = await run_command(client, headers)
     assert task["status"] == "failed"

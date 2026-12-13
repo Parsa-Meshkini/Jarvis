@@ -36,7 +36,7 @@ async def _chat(messages: list[dict], *, max_tokens: int, temperature: float, js
         limited = "429" in text or "rate limit" in text.lower() or "quota" in text.lower()
         logger.error("OpenAI request failed: %s", text)
         raise LLMError(
-            "The AI service is rate limited — try again in a moment" if limited else f"AI request failed: {text}",
+            "The AI service is rate limited, try again in a moment" if limited else f"AI request failed: {text}",
             rate_limited=limited,
         ) from exc
     return (response.choices[0].message.content or "").strip()

@@ -56,7 +56,7 @@ async def _queue(request: Request, background: BackgroundTasks, task_id: str) ->
             await arq.enqueue_job("run_agent_task", task_id)
             return
         except Exception as exc:
-            logger.warning("Could not enqueue task (%s) — running it in-process", exc)
+            logger.warning("Could not enqueue task (%s), running it in-process", exc)
     background.add_task(run_task, task_id)
 
 

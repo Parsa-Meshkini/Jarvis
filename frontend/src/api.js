@@ -28,7 +28,7 @@ export function errorMessage(err, fallback = 'Something went wrong') {
   const detail = err?.response?.data?.detail
   if (typeof detail === 'string') return detail
   if (Array.isArray(detail) && detail[0]?.msg) return detail[0].msg.replace(/^Value error, /, '')
-  if (err?.code === 'ERR_NETWORK') return 'Cannot reach the Jarvis API — is it running?'
+  if (err?.code === 'ERR_NETWORK') return 'Cannot reach the Jarvis API, is it running?'
   return fallback
 }
 
@@ -87,7 +87,7 @@ export function pollTask(taskId, onUpdate, { intervalMs = 1500, timeoutMs = 10 *
         const task = await fetchTask(taskId)
         onUpdate(task)
         if (TERMINAL.includes(task.status) && !waitingOnCall(task)) return resolve(task)
-        if (Date.now() - started > timeoutMs) return reject(new Error('Jarvis is taking too long — check back in History.'))
+        if (Date.now() - started > timeoutMs) return reject(new Error('Jarvis is taking too long, check back in History.'))
         timer = setTimeout(tick, intervalMs)
       } catch (err) {
         reject(err)
