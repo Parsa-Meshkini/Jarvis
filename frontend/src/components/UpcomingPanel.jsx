@@ -75,7 +75,7 @@ function Booking({ booking, onStarted }) {
         <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-brand/10 text-brand-soft"><Icon size={18} /></span>
         <div className="min-w-0 flex-1">
           <p className="font-medium text-ink-100">
-            <span className="first-letter:uppercase">{title}</span> at {booking.business}
+            {title.charAt(0).toUpperCase() + title.slice(1)} at {booking.business}
           </p>
           <p className="text-sm text-ink-300">{booking.time}</p>
           {booking.address && (
