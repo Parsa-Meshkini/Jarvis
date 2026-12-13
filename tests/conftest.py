@@ -21,6 +21,8 @@ os.environ.update({
     "FRONTEND_URL": "http://localhost:3000",
     "TIMEZONE": "America/Toronto",
     "DEBUG": "false",
+    # Tests must not depend on the time of day; calling-hours tests set it themselves.
+    "BUSINESS_CALL_HOURS": "",
 })
 for key in (
     "OPENAI_API_KEY", "GOOGLE_MAPS_API_KEY", "GOOGLE_CALENDAR_CREDENTIALS", "GOOGLE_CALENDAR_ID",

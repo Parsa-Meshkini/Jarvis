@@ -329,3 +329,53 @@ async def test_daily_call_cap_can_be_turned_off(twilio, monkeypatch):
     monkeypatch.setattr(settings, "MAX_CALLS_PER_DAY", 0)
     for _ in range(5):
         assert (await calling.call_business({"business_name": "Throne", "user_id": "ada"}))["status"] == "calling"
+
+
+def _at(hour: int, minute: int = 0):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    return lambda: datetime(2026, 12, 14, hour, minute, tzinfo=ZoneInfo("America/Toronto"))
+
+
+async def test_no_business_calls_outside_calling_hours(twilio, monkeypatch):
+    monkeypatch.setattr(settings, "BUSINESS_CALL_HOURS", "08:00-21:00")
+    monkeypatch.setattr(settings, "ALLOW_REAL_BUSINESS_CALLS", True)
+    params = {"business_name": "Throne", "phone_number": "+14165550100", "user_id": "ada"}
+
+    monkeypatch.setattr(calling, "now", _at(1, 30))
+    late = await calling.call_business(params)
+    assert late["status"] == "skipped"
+    assert late["message"] == "Jarvis only calls businesses between 8am and 9pm, ask again then"
+    monkeypatch.setattr(calling, "now", _at(21, 0))
+    assert (await calling.call_business(params))["status"] == "skipped"
+    assert twilio.placed == []
+
+    monkeypatch.setattr(calling, "now", _at(8, 0))
+    assert (await calling.call_business(params))["status"] == "calling"
+
+
+async def test_calling_hours_skip_test_mode_and_can_be_off(twilio, monkeypatch):
+    monkeypatch.setattr(calling, "now", _at(2))
+    monkeypatch.setattr(settings, "BUSINESS_CALL_HOURS", "08:00-21:00")
+    monkeypatch.setattr(settings, "TEST_BUSINESS_PHONE", "+15559998888")
+    assert (await calling.call_business({"business_name": "Throne"}))["status"] == "calling"
+
+    monkeypatch.setattr(settings, "TEST_BUSINESS_PHONE", "")
+    monkeypatch.setattr(settings, "ALLOW_REAL_BUSINESS_CALLS", True)
+    for value in ("", "whenever"):  # off, and a typo that is ignored rather than blocking every call
+        monkeypatch.setattr(settings, "BUSINESS_CALL_HOURS", value)
+        assert (await calling.call_business({"business_name": "Throne", "phone_number": "+14165550100"}))["status"] \
+            == "calling"
+
+
+def test_closed_places_are_called_last():
+    from app.agents.executor import _learn
+
+    facts = {}
+    _learn("search_places", {"results": [
+        {"name": "Closed Cuts", "phone_number": "+14165550001", "open_now": False},
+        {"name": "Unknown Hours", "phone_number": "+14165550002", "open_now": None},
+        {"name": "Open Barber", "phone_number": "+14165550003", "open_now": True},
+    ]}, facts)
+    assert facts["business_name"] == "Unknown Hours"
+    assert [a["name"] for a in facts["alternatives"]] == ["Open Barber", "Closed Cuts"]
