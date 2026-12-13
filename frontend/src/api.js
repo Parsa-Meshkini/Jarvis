@@ -66,6 +66,9 @@ export const cancelBooking = (bookingId) => data(api.post(`/bookings/${bookingId
 export const rescheduleBooking = (bookingId, date, time) =>
   data(api.post(`/bookings/${bookingId}/reschedule`, { date, time }))
 
+export const fetchCalendarFeed = () => data(api.get('/bookings/calendar-feed'))
+export const resetCalendarFeed = () => data(api.post('/bookings/calendar-feed/reset'))
+
 export const fetchRegulars = () => data(api.get('/regulars'))
 export const forgetRegular = (service) => data(api.delete(`/regulars/${encodeURIComponent(service)}`))
 

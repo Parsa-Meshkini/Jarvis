@@ -52,6 +52,8 @@ Jarvis:  ✓ Search places     High Altitude Barbershop · ★ 5.0
 
 **Brief you in the morning** (opt-in), Jarvis phones you at the time you pick and reads today's bookings, your calendar and anything waiting for your OK. Reply with a change ("move my 3pm haircut to 5") and it becomes a task, which still asks before any call. Turn it on in Memory.
 
+**Subscribe in any calendar**, the Upcoming tab gives you a private `.ics` link for Apple Calendar, Outlook or Google ("From URL"). It lists your confirmed bookings with a reminder the hour before and updates as Jarvis books, moves or cancels things. Make a new link any time and the old one stops working.
+
 **Fit your day**, checks your Google Calendar before booking, adds confirmed bookings with free reminders, remembers your name, area and preferred times, and lets you pick Jarvis's voice. Type or speak commands.
 
 ## How it works
