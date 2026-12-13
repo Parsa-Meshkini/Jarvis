@@ -112,14 +112,20 @@ async def test_search_reports_bad_location(monkeypatch):
 # ── calling ───────────────────────────────────────────────────────────────────
 
 class FakeTwilio:
+    """Stands in for twilio.rest.Client: records calls placed and live calls updated."""
     placed: list[dict] = []
+    updated: list[dict] = []
 
     def __init__(self, *args):
         self.calls = self
 
     def create(self, **kwargs):
         FakeTwilio.placed.append(kwargs)
-        return type("Call", (), {"sid": "CA123"})()
+        return type("Call", (), {"sid": f"CA{len(FakeTwilio.placed)}23"})()
+
+    def __call__(self, sid):
+        """client.calls(sid).update(twiml=...) redirects a call that's already connected."""
+        return type("CallContext", (), {"update": lambda _, **kw: FakeTwilio.updated.append({"sid": sid, **kw})})()
 
 
 @pytest.fixture
@@ -129,7 +135,7 @@ def twilio(monkeypatch):
     monkeypatch.setattr(settings, "TWILIO_PHONE_NUMBER", "+15550001111")
     import twilio.rest
     monkeypatch.setattr(twilio.rest, "Client", FakeTwilio)
-    FakeTwilio.placed = []
+    FakeTwilio.placed, FakeTwilio.updated = [], []
     return FakeTwilio
 
 

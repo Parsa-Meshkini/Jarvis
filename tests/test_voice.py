@@ -7,6 +7,7 @@ from twilio.request_validator import RequestValidator
 import app.agents.planner as planner
 import app.api.voice as voice
 import app.services.call_flow as call_flow
+import app.services.hold_flow as hold_flow
 from app.core.config import settings
 from app.services import bookings, voice_calls
 from tests.conftest import make_user
@@ -38,6 +39,7 @@ def extractor(monkeypatch):
     async def fake(system, user, **_):
         return queue.pop(0)
     monkeypatch.setattr(call_flow, "complete_json", fake)
+    monkeypatch.setattr(hold_flow, "complete_json", fake)
     return queue
 
 
@@ -59,7 +61,7 @@ def twilio_calls(monkeypatch):
     monkeypatch.setattr(settings, "TWILIO_PHONE_NUMBER", "+15550001111")
     monkeypatch.setattr(settings, "TEST_BUSINESS_PHONE", "+15559998888")
     monkeypatch.setattr(twilio.rest, "Client", FakeTwilio)
-    FakeTwilio.placed = []
+    FakeTwilio.placed, FakeTwilio.updated = [], []
     return FakeTwilio
 
 
