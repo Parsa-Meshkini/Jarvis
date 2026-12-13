@@ -18,6 +18,7 @@ from app.core.public_url import get_public_url
 from app.database import get_db
 from app.models import Task, TaskStatus, User
 from app.models.models import utcnow
+from app.tools.calendar_tool import set_event_notes
 from app.tools.timeparse import parse_date
 from app.services.auth_service import get_current_user
 from app.services import bookings, briefing, calendar_feed, screening, voices
@@ -305,7 +306,12 @@ async def booking_notes(booking_id: str, body: NotesRequest, user: dict = Depend
     booking = await bookings.set_notes(user["sub"], booking_id, body.notes)
     if booking is None:
         raise HTTPException(status_code=404, detail="Booking not found")
-    return booking.to_dict()
+    result = booking.to_dict()
+    if booking.calendar_event_id:
+        # Best effort: the note is saved either way.
+        synced = await set_event_notes(user["sub"], booking.calendar_event_id, booking.notes)
+        result["calendar_updated"] = synced["status"] == "updated"
+    return result
 
 
 class RepeatRequest(BaseModel):

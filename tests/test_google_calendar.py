@@ -147,3 +147,45 @@ async def test_which_calendar_is_used(client, monkeypatch):
     assert isinstance(built[-1], user_creds.Credentials) and built[-1].refresh_token == "refresh"
     # A bad user id falls back to the shared calendar.
     assert await calendar_tool._calendar("not-a-uuid") == ("svc", "shared@group.calendar.google.com", "service_account")
+
+
+async def test_booking_note_is_copied_to_the_calendar_event(client, calendar):
+    from app.services import bookings
+
+    user, headers = await make_user(client)
+    booking = await bookings.record_booking({"user_id": user["id"], "business_name": "Smile Dental",
+                                             "service": "cleaning", "date": "2026-12-21", "booked_time": "10am"},
+                                            calendar_event_id="evt-9")
+    res = await client.put(f"/bookings/{booking.id}/notes", json={"notes": "Bring insurance card"}, headers=headers)
+    assert res.json()["calendar_updated"] is True
+    method, kwargs = calendar.calls[-1]
+    assert method == "patch" and kwargs["eventId"] == "evt-9"
+    assert kwargs["body"] == {"description": "Booked by Jarvis\nNote: Bring insurance card"}
+
+    # Clearing the note clears it in the calendar too.
+    await client.put(f"/bookings/{booking.id}/notes", json={"notes": ""}, headers=headers)
+    assert calendar.calls[-1][1]["body"] == {"description": "Booked by Jarvis"}
+
+
+async def test_note_is_saved_even_if_the_calendar_fails(client, calendar):
+    from app.services import bookings
+
+    user, headers = await make_user(client)
+    booking = await bookings.record_booking({"user_id": user["id"], "business_name": "Smile Dental",
+                                             "service": "cleaning", "date": "2026-12-21", "booked_time": "10am"},
+                                            calendar_event_id="evt-9")
+    calendar.fail = True
+    res = await client.put(f"/bookings/{booking.id}/notes", json={"notes": "Bring insurance card"}, headers=headers)
+    assert res.status_code == 200 and res.json()["notes"] == "Bring insurance card"
+    assert res.json()["calendar_updated"] is False
+
+
+async def test_bookings_without_an_event_dont_touch_the_calendar(client, calendar):
+    from app.services import bookings
+
+    user, headers = await make_user(client)
+    booking = await bookings.record_booking({"user_id": user["id"], "business_name": "Smile Dental",
+                                             "service": "cleaning", "date": "2026-12-21", "booked_time": "10am"},
+                                            calendar_event_id=None)
+    res = await client.put(f"/bookings/{booking.id}/notes", json={"notes": "hi"}, headers=headers)
+    assert "calendar_updated" not in res.json() and calendar.calls == []
