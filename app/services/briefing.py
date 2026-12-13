@@ -93,6 +93,9 @@ async def compose(user_id: str, today: date | None = None) -> str:
                  else f"{article(b.service)} at {b.business_name}") + (f" at {b.time}" if b.time else "")
                 for b in todays]
         parts.append(f"You have {len(todays)} booking{'s' if len(todays) > 1 else ''} today: {_spoken_list(said)}.")
+        for b in todays:
+            if b.notes:
+                parts.append(f"For {b.business_name}, your note says: {b.notes.rstrip('.')}.")
     else:
         parts.append("Nothing's booked through me today.")
 

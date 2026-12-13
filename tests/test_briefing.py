@@ -97,6 +97,21 @@ async def test_briefing_reads_bookings_calendar_and_approvals(client, calendar):
     assert script.endswith("Once businesses open I'll make the call you approved: Book a haircut on Friday.")
 
 
+async def test_briefing_reads_booking_notes(client, calendar):
+    user, headers = await briefed_user(client)
+    today = now().date()
+    booking = await bookings.record_booking({"user_id": user["id"], "business_name": "Smile Dental",
+                                             "service": "cleaning", "date": today.isoformat(), "booked_time": "10am"},
+                                            calendar_event_id=None)
+    await bookings.record_booking({"user_id": user["id"], "business_name": "Throne", "service": "haircut",
+                                   "date": today.isoformat(), "booked_time": "3pm"}, calendar_event_id=None)
+    await bookings.set_notes(user["id"], str(booking.id), "Bring your insurance card.")
+
+    script = (await client.get("/briefing/preview", headers=headers)).json()["script"]
+    assert "For Smile Dental, your note says: Bring your insurance card." in script
+    assert "For Throne" not in script
+
+
 async def test_quiet_day(client, calendar):
     _, headers = await briefed_user(client)
     script = (await client.get("/briefing/preview", headers=headers)).json()["script"]
