@@ -67,7 +67,7 @@ export const rescheduleBooking = (bookingId, date, time) =>
 export const fetchRegulars = () => data(api.get('/regulars'))
 export const forgetRegular = (service) => data(api.delete(`/regulars/${encodeURIComponent(service)}`))
 
-export const fetchCalls =() => data(api.get('/voice/calls'))
+export const fetchCalls = () => data(api.get('/voice/calls'))
 export const fetchActiveCalls = () => data(api.get('/voice/active'))
 export const fetchCall = (callId) => data(api.get(`/voice/calls/${callId}`))
 
