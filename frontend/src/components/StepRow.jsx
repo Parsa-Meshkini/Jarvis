@@ -1,9 +1,10 @@
 import {
   CalendarCheck, CalendarClock, CalendarPlus, CalendarX, ChevronDown, ExternalLink, MapPin, MessageCircleQuestion,
-  Phone, Receipt, Star, Wrench,
+  PackageSearch, Phone, Receipt, Star, Wrench,
 } from 'lucide-react'
 import { useState } from 'react'
 import QuoteTable from './QuoteTable'
+import StockTable from './StockTable'
 import StatusBadge from './StatusBadge'
 
 const TOOLS = {
@@ -12,11 +13,12 @@ const TOOLS = {
   call_business:      { icon: Phone, label: 'Call to book' },
   ask_business:       { icon: MessageCircleQuestion, label: 'Call to ask' },
   get_quotes:         { icon: Receipt, label: 'Get quotes' },
+  check_stock:        { icon: PackageSearch, label: 'Check stock' },
   reschedule_booking: { icon: CalendarClock, label: 'Call to reschedule' },
   cancel_booking:     { icon: CalendarX, label: 'Call to cancel' },
   add_to_calendar:    { icon: CalendarPlus, label: 'Add to calendar' },
 }
-const CALL_TOOLS = new Set(['call_business', 'ask_business', 'get_quotes', 'reschedule_booking', 'cancel_booking'])
+const CALL_TOOLS = new Set(['call_business', 'ask_business', 'get_quotes', 'check_stock', 'reschedule_booking', 'cancel_booking'])
 
 const hm = (iso) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
 
@@ -86,7 +88,8 @@ const BODIES = { search_places: Places, check_calendar: Calendar }
 
 export default function StepRow({ step, index, taskId, onOpenVoice, onTaskStarted }) {
   const [open, setOpen] = useState(
-    step.tool === 'search_places' || step.status === 'failed' || (step.tool === 'get_quotes' && !!step.output?.quotes),
+    step.tool === 'search_places' || step.status === 'failed' || (step.tool === 'get_quotes' && !!step.output?.quotes)
+      || (step.tool === 'check_stock' && !!step.output?.stores),
   )
   const meta = TOOLS[step.tool] || { icon: Wrench, label: step.tool }
   const Icon = meta.icon
@@ -117,7 +120,9 @@ export default function StepRow({ step, index, taskId, onOpenVoice, onTaskStarte
         <div className="border-t border-ink-700/60 px-4 py-3 text-sm">
           {step.tool === 'get_quotes' && output.quotes
             ? <QuoteTable taskId={taskId} output={output} onTaskStarted={onTaskStarted} />
-            : <Body output={output} />}
+            : step.tool === 'check_stock' && output.stores
+              ? <StockTable output={output} />
+              : <Body output={output} />}
           {CALL_TOOLS.has(step.tool) && output.call_id && onOpenVoice && (
             <button type="button" onClick={onOpenVoice} className="mt-2 text-xs text-brand-soft hover:underline">
               Follow the call →

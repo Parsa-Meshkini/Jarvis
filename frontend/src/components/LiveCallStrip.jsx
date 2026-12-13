@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { fetchActiveCalls } from '../api'
 import SignalMark from './SignalMark'
 
-const VERB = { book: 'Booking with', inquire: 'Asking', cancel: 'Cancelling with', reschedule: 'Rescheduling with' }
+const VERB = { book: 'Booking with', inquire: 'Asking', cancel: 'Cancelling with', reschedule: 'Rescheduling with', stock: 'Checking stock with' }
 
 function elapsed(iso) {
   const seconds = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000))
