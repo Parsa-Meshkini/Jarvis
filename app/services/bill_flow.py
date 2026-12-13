@@ -18,7 +18,8 @@ logger = logging.getLogger(__name__)
 VERIFY_RE = re.compile(
     r"\b(account (number|holder|owner)|pin|passcode|password|security (question|code|answer|word)|"
     r"date of birth|birth ?date|last (four|4)|social insurance|sin number|postal code on|address on (the|your) account|"
-    r"verify|verification|authori[sz]ed (user|person)|one.time code)\b", re.IGNORECASE)
+    r"verify (the |your |their )?(account|identity|you|who)|verification|authori[sz]ed (user|person)|one.time code)\b",
+    re.IGNORECASE)
 # Jarvis saying yes to an offer, in any words.
 ACCEPT_RE = re.compile(
     r"\b(i'?ll take it|we'?ll take it|they'?ll take it|take the offer|accept (it|that|the offer|this)|"
