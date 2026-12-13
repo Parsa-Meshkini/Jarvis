@@ -157,6 +157,7 @@ export default function VoicePanel() {
   const [calls, setCalls] = useState(null)
   const [selected, setSelected] = useState(null)
   const [rulesVersion, setRulesVersion] = useState(0)
+  const [filter, setFilter] = useState('all')
   const onRuleSaved = () => setRulesVersion((v) => v + 1)
 
   usePolling(async (alive) => {
@@ -184,12 +185,29 @@ export default function VoicePanel() {
     )
   }
 
-  const current = selected || calls[0].call_id
+  const groups = {
+    all: calls,
+    outgoing: calls.filter((c) => c.purpose !== 'screen'),
+    messages: calls.filter((c) => c.purpose === 'screen'),
+  }
+  const shown = groups[filter].length ? groups[filter] : calls
+  const current = shown.some((c) => c.call_id === selected) ? selected : shown[0].call_id
   return (
     <>
+    {groups.messages.length > 0 && groups.outgoing.length > 0 && (
+      <div role="group" aria-label="Show calls" className="mb-3 flex flex-wrap gap-2">
+        {[['all', 'All'], ['outgoing', "Jarvis's calls"], ['messages', 'Messages']].map(([id, label]) => (
+          <button key={id} type="button" onClick={() => setFilter(id)} aria-pressed={filter === id}
+            className={`rounded-full border px-3 py-1.5 text-xs transition-colors
+              ${filter === id ? 'border-brand/50 bg-brand/10 text-ink-100' : 'border-ink-700 text-ink-300 hover:border-ink-500'}`}>
+            {label} <span className="text-ink-500">{groups[id].length}</span>
+          </button>
+        ))}
+      </div>
+    )}
     <div className="grid gap-4 lg:grid-cols-[minmax(0,18rem)_1fr]">
       <ul className="space-y-2">
-        {calls.map((call) => {
+        {shown.map((call) => {
           const screened = call.purpose === 'screen'
           const Icon = screened ? ShieldCheck : call.direction === 'inbound' ? PhoneIncoming : PhoneOutgoing
           const title = screened ? call.caller_name || call.caller || 'Unknown caller' : call.business || 'Call'
