@@ -18,6 +18,7 @@ from app.core.public_url import get_public_url
 from app.database import get_db
 from app.models import Task, TaskStatus, User
 from app.models.models import utcnow
+from app.tools.timeparse import parse_date
 from app.services.auth_service import get_current_user
 from app.services import bookings, briefing, calendar_feed, screening, voices
 from app.services.task_runner import approve_task, decline_task, run_task
@@ -148,14 +149,27 @@ async def delete_task(task_id: uuid.UUID, db: AsyncSession = Depends(get_db), us
     await db.commit()
 
 
+class ApproveRequest(BaseModel):
+    """Optional: a different day and/or time for a booking or moving call."""
+    date: str | None = Field(default=None, max_length=40)
+    time: str | None = Field(default=None, max_length=40)
+
+
 @router.post("/tasks/{task_id}/approve", status_code=202, tags=["tasks"])
-async def approve(task_id: uuid.UUID, background: BackgroundTasks,
+async def approve(task_id: uuid.UUID, background: BackgroundTasks, body: ApproveRequest | None = None,
                   db: AsyncSession = Depends(get_db), user: dict = Depends(get_current_user)):
     """Let Jarvis place the call the task is waiting on."""
     task = await _owned_task(task_id, user["sub"], db)
     if task.status != TaskStatus.AWAITING_APPROVAL.value:
         raise HTTPException(status_code=409, detail="This task isn't waiting for approval")
-    background.add_task(approve_task, str(task_id))
+    date = (body.date or "").strip() if body else ""
+    time = (body.time or "").strip() if body else ""
+    if date:
+        try:
+            date = parse_date(date).isoformat()
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+    background.add_task(approve_task, str(task_id), date or None, time or None)
     return {"task_id": str(task_id), "status": "approved"}
 
 

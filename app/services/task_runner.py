@@ -135,12 +135,31 @@ async def _fail(task_id: str, message: str) -> str:
     return TaskStatus.FAILED.value
 
 
-async def approve_task(task_id: str) -> str:
-    """Place the call the task was waiting on, then run the rest of the plan."""
+def change_call_time(task: Task, date: str | None, time: str | None) -> bool:
+    """Use the day/time the user picked on the approval card. False if this call can't be changed."""
+    resume_at = (task.plan or {}).get("resume_at", 0)
+    step = next((s for s in task.steps if s.position == resume_at), None)
+    output = json.loads(step.output) if step and step.output else {}
+    facts = dict((task.plan or {}).get("facts") or {})
+    if not output.get("editable") or "legs" in facts:
+        return False
+    # Facts from earlier steps win over the planner's params, so the change goes there.
+    if date:
+        facts["date"] = date
+    if time:
+        facts["time"] = time
+    task.plan = {**task.plan, "facts": facts}
+    return True
+
+
+async def approve_task(task_id: str, date: str | None = None, time: str | None = None) -> str:
+    """Place the call the task was waiting on (at the day/time the user chose, if any), then run the rest."""
     async with AsyncSessionLocal() as db:
         task = await _load(db, task_id)
         if task is None or task.status != TaskStatus.AWAITING_APPROVAL.value:
             return "not_waiting"
+        if (date or time) and change_call_time(task, date, time):
+            await db.commit()
         try:
             return await _execute(db, task, start_at=task.plan.get("resume_at", 0), approved=True)
         except Exception as exc:

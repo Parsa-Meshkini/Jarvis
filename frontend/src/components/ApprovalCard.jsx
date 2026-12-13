@@ -1,4 +1,4 @@
-import { Phone, ShieldCheck } from 'lucide-react'
+import { Pencil, Phone, ShieldCheck } from 'lucide-react'
 import { useState } from 'react'
 import { approveTask, declineTask, errorMessage } from '../api'
 import { Spinner } from './StatusBadge'
@@ -7,12 +7,18 @@ import { Spinner } from './StatusBadge'
 export default function ApprovalCard({ taskId, output, onDecided }) {
   const [busy, setBusy] = useState(null)
   const [error, setError] = useState('')
+  const [editing, setEditing] = useState(false)
+  const [date, setDate] = useState(output.date || '')
+  const [time, setTime] = useState(output.time || '')
+  const changes = editing && (date.trim() !== (output.date || '') || time.trim() !== (output.time || ''))
+    ? { date: date.trim() || undefined, time: time.trim() || undefined }
+    : undefined
 
   const decide = async (action) => {
     setBusy(action)
     setError('')
     try {
-      await (action === 'approve' ? approveTask(taskId) : declineTask(taskId))
+      await (action === 'approve' ? approveTask(taskId, changes) : declineTask(taskId))
       onDecided?.(action)
     } catch (err) {
       setError(errorMessage(err))
@@ -38,6 +44,25 @@ export default function ApprovalCard({ taskId, output, onDecided }) {
               </div>
             )}
           </dl>
+          {output.editable && !editing && (
+            <button type="button" className="btn-quiet mt-2 gap-1.5 px-2 text-xs" onClick={() => setEditing(true)}>
+              <Pencil size={13} /> Change day or time
+            </button>
+          )}
+          {editing && (
+            <div className="mt-3 grid gap-2 sm:grid-cols-2">
+              <label className="text-xs text-ink-400">
+                Day
+                <input className="input mt-1 py-2 text-sm" value={date} maxLength={40}
+                  onChange={(e) => setDate(e.target.value)} placeholder="e.g. Friday or 2026-12-18" />
+              </label>
+              <label className="text-xs text-ink-400">
+                Time
+                <input className="input mt-1 py-2 text-sm" value={time} maxLength={40}
+                  onChange={(e) => setTime(e.target.value)} placeholder="e.g. 5pm or afternoon" />
+              </label>
+            </div>
+          )}
         </div>
       </div>
       <div className="mt-4 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
@@ -45,7 +70,7 @@ export default function ApprovalCard({ taskId, output, onDecided }) {
           {busy === 'decline' && <Spinner />} Don't call
         </button>
         <button type="button" className="btn-primary" disabled={!!busy} onClick={() => decide('approve')}>
-          {busy === 'approve' ? <Spinner /> : <ShieldCheck size={16} />} Call now
+          {busy === 'approve' ? <Spinner /> : <ShieldCheck size={16} />} {changes ? 'Call with these changes' : 'Call now'}
         </button>
       </div>
       {error && <p role="alert" className="mt-2 text-sm text-bad">{error}</p>}
