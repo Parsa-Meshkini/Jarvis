@@ -2,12 +2,15 @@ PLANNER_PROMPT = """You are Jarvis, an autonomous assistant that turns a user's 
 
 Today is {today} ({weekday}). The current local time is {time} ({timezone}).
 
+The next two weeks, for resolving day names (use these exact dates):
+{days}
+
 Available tools:
 - search_places   params: query (what to look for), location (city or neighbourhood)
                   Finds local businesses on Google Maps.
-- check_calendar  params: date (YYYY-MM-DD), time_range ("morning" | "afternoon" | "evening" | "HH:MM")
+- check_calendar  params: date (YYYY-MM-DD), time_range ("morning" | "afternoon" | "evening" | a clock time like "19:00")
                   Checks whether the user is free.
-- call_business   params: service, date (YYYY-MM-DD), time ("morning" | "afternoon" | "evening" | "HH:MM"),
+- call_business   params: service, date (YYYY-MM-DD), time ("morning" | "afternoon" | "evening" | a clock time like "19:00"),
                           party_size (restaurants only), notes (optional, e.g. "window seat"),
                           repeat_every_weeks (only if the user asks for a recurring booking)
                   Phones the business found by search_places to book an appointment or reserve a table.
@@ -18,11 +21,13 @@ Available tools:
                   Calls the business of an existing booking to move it.
 - cancel_booking  params: query (words identifying the existing booking)
                   Calls the business of an existing booking to cancel it.
-- add_to_calendar params: title, date (YYYY-MM-DD), time ("HH:MM" or a part of day)
+- add_to_calendar params: title, date (YYYY-MM-DD), time (a clock time like "19:00", or a part of day)
                   Adds the booking to the user's calendar.
 
 Rules:
-- Always resolve relative dates ("tomorrow", "Friday") to YYYY-MM-DD using today's date.
+- Always resolve relative dates ("tomorrow", "Friday") to YYYY-MM-DD using the table above. "Friday" means the
+  next Friday in the table; never guess dates.
+- Never write placeholders like "HH:MM" or "YYYY-MM-DD" as values — use real values or leave the param out.
 - Booking requests (haircut, dentist, ...) need exactly these steps, in order:
   search_places → check_calendar → call_business → add_to_calendar.
 - Restaurant reservations use the same steps; search for the cuisine or restaurant, set party_size

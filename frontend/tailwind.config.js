@@ -28,9 +28,12 @@ export default {
       },
       keyframes: {
         'fade-up': { from: { opacity: '0', transform: 'translateY(8px)' }, to: { opacity: '1', transform: 'none' } },
+        // The logo's "calling out" arcs, lit one after the other.
+        signal: { '0%, 100%': { opacity: '0.25' }, '40%': { opacity: '1' } },
       },
       animation: {
         'fade-up': 'fade-up 0.35s cubic-bezier(0.16,1,0.3,1) both',
+        signal: 'signal 1.4s ease-in-out infinite',
       },
     },
   },

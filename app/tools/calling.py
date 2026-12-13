@@ -14,7 +14,7 @@ from app.core.public_url import get_public_url
 from app.database import AsyncSessionLocal
 from app.models import User
 from app.services import bookings, voice_calls
-from app.tools.timeparse import parse_date
+from app.tools.timeparse import friendly_time, parse_date
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +82,7 @@ async def prepare(tool: str, params: dict) -> dict:
             "business_phone": params.get("phone_number"),
             "address": params.get("address"),
             "date": params.get("date") or "tomorrow",
-            "time": params.get("time") or params.get("time_preference") or "afternoon",
+            "time": friendly_time(params.get("time") or params.get("time_preference")) or "afternoon",
             "alternatives": params.get("alternatives") or [],
             "attempt": _int(params.get("attempt")) or 1,
         }
@@ -126,7 +126,7 @@ async def prepare(tool: str, params: dict) -> dict:
         return {**fields, "purpose": "cancel", "date": booking.date, "time": booking.time}
     return {**fields, "purpose": "reschedule",
             "date": params.get("date") or booking.date,
-            "time": params.get("time") or params.get("time_range") or booking.time}
+            "time": friendly_time(params.get("time") or params.get("time_range")) or booking.time}
 
 
 def describe(call: dict) -> str:

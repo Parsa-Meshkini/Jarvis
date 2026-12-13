@@ -1,5 +1,6 @@
 import json
 import logging
+from datetime import timedelta
 
 from app.agents.executor import TOOLS
 from app.agents.memory import build_user_context
@@ -14,11 +15,16 @@ MAX_STEPS = 6
 
 def _system_prompt() -> str:
     current = now()
+    days = "\n".join(
+        f"- {d:%A} {d:%b %d}: {d.isoformat()}" + (" (today)" if i == 0 else " (tomorrow)" if i == 1 else "")
+        for i, d in ((i, current.date() + timedelta(days=i)) for i in range(14))
+    )
     return PLANNER_PROMPT.format(
         today=current.date().isoformat(),
         weekday=current.strftime("%A"),
         time=current.strftime("%H:%M"),
         timezone=current.tzname(),
+        days=days,
     )
 
 

@@ -44,6 +44,12 @@ function Transcript({ callId }) {
         </div>
         <StatusBadge status={call.status} />
       </div>
+      {(call.summary || call.answer) && (
+        <div className="space-y-1 border-b border-ink-700/60 bg-ink-850 px-4 py-3 text-sm">
+          {call.answer && <p className="text-ink-100"><span className="font-medium">Answer:</span> {call.answer}</p>}
+          {call.summary && <p className="text-ink-300">{call.summary}</p>}
+        </div>
+      )}
       <div className="max-h-[28rem] space-y-3 overflow-y-auto p-4" aria-live="polite">
         {call.transcript.length === 0 && <p className="text-sm text-ink-500">Waiting for someone to pick up…</p>}
         {call.transcript.map((turn, i) => {

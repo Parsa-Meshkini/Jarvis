@@ -1,13 +1,20 @@
-import { CalendarCheck, CalendarPlus, ChevronDown, ExternalLink, MapPin, Phone, Star, Wrench } from 'lucide-react'
+import {
+  CalendarCheck, CalendarClock, CalendarPlus, CalendarX, ChevronDown, ExternalLink, MapPin, MessageCircleQuestion,
+  Phone, Star, Wrench,
+} from 'lucide-react'
 import { useState } from 'react'
 import StatusBadge from './StatusBadge'
 
 const TOOLS = {
-  search_places:   { icon: MapPin, label: 'Search places' },
-  check_calendar:  { icon: CalendarCheck, label: 'Check calendar' },
-  call_business:   { icon: Phone, label: 'Call business' },
-  add_to_calendar: { icon: CalendarPlus, label: 'Add to calendar' },
+  search_places:      { icon: MapPin, label: 'Search places' },
+  check_calendar:     { icon: CalendarCheck, label: 'Check calendar' },
+  call_business:      { icon: Phone, label: 'Call to book' },
+  ask_business:       { icon: MessageCircleQuestion, label: 'Call to ask' },
+  reschedule_booking: { icon: CalendarClock, label: 'Call to reschedule' },
+  cancel_booking:     { icon: CalendarX, label: 'Call to cancel' },
+  add_to_calendar:    { icon: CalendarPlus, label: 'Add to calendar' },
 }
+const CALL_TOOLS = new Set(['call_business', 'ask_business', 'reschedule_booking', 'cancel_booking'])
 
 const hm = (iso) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
 
@@ -59,7 +66,11 @@ function Calendar({ output }) {
 function Message({ output }) {
   return (
     <div className="space-y-1.5">
-      <p className="text-ink-200">{output.message || 'Done.'}</p>
+      {output.answer ? (
+        <blockquote className="border-l-2 border-ok pl-3 text-ink-100">{output.answer}</blockquote>
+      ) : (
+        <p className="text-ink-200">{output.message || 'Done.'}</p>
+      )}
       {output.link && (
         <a href={output.link} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-brand-soft hover:underline">
           Open in Google Calendar <ExternalLink size={12} />
@@ -101,7 +112,7 @@ export default function StepRow({ step, index, onOpenVoice }) {
       {open && output && (
         <div className="border-t border-ink-700/60 px-4 py-3 text-sm">
           <Body output={output} />
-          {step.tool === 'call_business' && output.call_id && onOpenVoice && (
+          {CALL_TOOLS.has(step.tool) && output.call_id && onOpenVoice && (
             <button type="button" onClick={onOpenVoice} className="mt-2 text-xs text-brand-soft hover:underline">
               Follow the call →
             </button>

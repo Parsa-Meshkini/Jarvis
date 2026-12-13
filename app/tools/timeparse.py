@@ -15,7 +15,8 @@ DAY_PARTS: dict[str, tuple[int, int, int]] = {
     "night":     (19, 23, 20),
 }
 
-_TIME_RE = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?(?=\W|$)", re.IGNORECASE)
+# The lookbehind stops "HH:00" or "7:30" being read as hour 0 or hour 30.
+_TIME_RE = re.compile(r"(?<![\d:])\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?(?=\W|$)", re.IGNORECASE)
 _EXPLICIT_TIME_RE = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)(?=\W|$)", re.IGNORECASE)
 
 
@@ -114,3 +115,13 @@ def find_offered_time(text: str) -> str | None:
         return None
     minutes = f":{match.group(2)}" if match.group(2) else ""
     return f"{match.group(1)}{minutes}{match.group(3).replace('.', '').lower()}"
+
+
+def friendly_time(value: str | None) -> str:
+    """'19:00' → '7pm', '14:30' → '2:30pm'. Parts of day and other wording pass through."""
+    text = (value or "").strip()
+    if not re.fullmatch(r"\d{1,2}:\d{2}", text):
+        return text
+    at = parse_time(text)
+    hour = at.hour % 12 or 12
+    return f"{hour}{f':{at.minute:02d}' if at.minute else ''}{'am' if at.hour < 12 else 'pm'}"

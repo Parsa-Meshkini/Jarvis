@@ -21,7 +21,15 @@ Jarvis: ✓ search_places    Throne Barbershop · ★ 4.8
 | **Phone calls** | Twilio calls the business, speaks (ElevenLabs or Polly), listens and books. The calendar step waits until the call confirms a time. Live transcript in the dashboard. |
 | **Inbound calls** | Call your Twilio number and talk to Jarvis; it recognises you by your saved phone number. |
 | **Memory** | Name, location, preferred time, phone and anything else you add — used in every request. |
-| **History** | Every task is stored with its plan and the output of each step. |
+| **Approval** | Every real call shows an approval card first — nothing is dialled without your tap. |
+| **Fallbacks** | If a place is full or doesn't answer, Jarvis calls the next search result (up to 3 calls). |
+| **Reservations** | "Table for 4 Friday at 7pm" — party size and notes are passed on the call. |
+| **Questions** | "Call the pharmacy and ask if they're open Sunday" — Jarvis reports the answer. |
+| **Upcoming** | Everything Jarvis booked, with Reschedule and Cancel (both done by calling the business). |
+| **Repeat bookings** | "Every 4 weeks" — a daily job prepares the next booking for your approval. |
+| **Reminders** | Free Google Calendar reminders (pop-up 1h before, email the day before) and browser notifications. |
+| **Voice input** | Speak commands using the browser's built-in speech recognition. |
+| **History** | Every task is stored with its plan, the output of each step and a summary of each call. |
 
 Anything without credentials runs in **simulated mode** with clearly labelled sample results, so the whole app works locally with only an OpenAI key.
 
@@ -90,7 +98,10 @@ External services are never called by the tests; OpenAI, Google and Twilio are m
 | GET/POST | `/memory` | Read / save a preference |
 | DELETE | `/memory/{key}` | Remove a preference |
 | GET | `/integrations` | Which integrations are live vs simulated |
-| GET | `/voice/calls`, `/voice/calls/{id}` | Calls and live transcripts |
+| POST | `/tasks/{id}/approve`, `/tasks/{id}/decline` | Answer an approval card |
+| GET | `/bookings` | Upcoming bookings |
+| POST | `/bookings/{id}/cancel`, `/bookings/{id}/reschedule` | Change a booking (via a call) |
+| GET | `/voice/calls`, `/voice/calls/{id}` | Calls, live transcripts and summaries |
 | GET | `/health` | Database and Redis status |
 
 ## Project layout

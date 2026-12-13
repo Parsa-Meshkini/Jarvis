@@ -222,3 +222,27 @@ async def test_real_calls_pause_for_approval(twilio, monkeypatch):
 async def test_restaurant_reservation_is_a_reservation(monkeypatch):
     result = await calling.call_business({"business_name": "Pai", "party_size": "4", "date": "2026-12-15", "time": "7pm"})
     assert result["simulated"] and "reserve a table for 4 on Tue Dec 15, 7pm" in result["message"]
+
+
+def test_placeholders_are_not_read_as_times():
+    assert time_window("HH:00") == (time(8), time(21))
+    assert time_window("HH:MM") == (time(8), time(21))
+
+
+def test_friendly_time():
+    from app.tools.timeparse import friendly_time
+    assert friendly_time("19:00") == "7pm"
+    assert friendly_time("14:30") == "2:30pm"
+    assert friendly_time("09:00") == "9am"
+    assert friendly_time("afternoon") == "afternoon"
+
+
+def test_planner_prompt_lists_real_dates(monkeypatch):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    import app.agents.planner as planner
+    monkeypatch.setattr(planner, "now", lambda: datetime(2026, 12, 12, 18, 0, tzinfo=ZoneInfo("America/Toronto")))
+    prompt = planner._system_prompt()
+    assert "- Friday Dec 18: 2026-12-18" in prompt
+    assert "- Sunday Dec 13: 2026-12-13 (tomorrow)" in prompt

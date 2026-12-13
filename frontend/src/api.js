@@ -50,13 +50,24 @@ export const fetchMemory = () => data(api.get('/memory'))
 export const saveMemory = (key, value) => data(api.post('/memory', { key, value }))
 export const deleteMemory = (key) => data(api.delete(`/memory/${encodeURIComponent(key)}`))
 
+export const approveTask = (taskId) => data(api.post(`/tasks/${taskId}/approve`))
+export const declineTask = (taskId) => data(api.post(`/tasks/${taskId}/decline`))
+
+export const fetchBookings = () => data(api.get('/bookings'))
+export const cancelBooking = (bookingId) => data(api.post(`/bookings/${bookingId}/cancel`))
+export const rescheduleBooking = (bookingId, date, time) =>
+  data(api.post(`/bookings/${bookingId}/reschedule`, { date, time }))
+
 export const fetchCalls = () => data(api.get('/voice/calls'))
+export const fetchActiveCalls = () => data(api.get('/voice/active'))
 export const fetchCall = (callId) => data(api.get(`/voice/calls/${callId}`))
 
-export const TERMINAL = ['completed', 'partial', 'failed']
+// "awaiting_approval" ends a poll too: nothing happens until the user decides.
+export const TERMINAL = ['completed', 'partial', 'failed', 'awaiting_approval']
 
 /** A task can be "completed" while a step still waits on a live phone call. */
-export const waitingOnCall = (task) => task?.steps?.some((s) => s.status === 'deferred')
+export const waitingOnCall = (task) =>
+  task?.steps?.some((s) => s.status === 'deferred' || (s.status === 'completed' && s.output?.status === 'calling'))
 
 /** Polls a task until it finishes (including any call it is waiting on), calling onUpdate with each snapshot. */
 export function pollTask(taskId, onUpdate, { intervalMs = 1500, timeoutMs = 10 * 60_000 } = {}) {

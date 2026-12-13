@@ -16,9 +16,14 @@ const STYLES = {
   ended:         ['text-ink-300', 'bg-ink-400', 'ended'],
   'no-answer':   ['text-warn', 'bg-warn', 'no answer'],
   busy:          ['text-warn', 'bg-warn', 'line busy'],
+  awaiting_approval: ['text-brand-soft', 'bg-brand', 'needs your OK'],
+  answered:      ['text-ok', 'bg-ok', 'answered'],
+  cancelled:     ['text-ink-300', 'bg-ink-400', 'cancelled'],
+  canceled:      ['text-ink-300', 'bg-ink-400', 'cancelled'],
+  failed_call:   ['text-bad', 'bg-bad', 'call failed'],
 }
 
-const LIVE = new Set(['planning', 'executing', 'calling', 'ringing', 'in-progress', 'queued'])
+const LIVE = new Set(['planning', 'executing', 'calling', 'ringing', 'in-progress', 'queued', 'awaiting_approval'])
 
 export default function StatusBadge({ status }) {
   const [text, dot, label] = STYLES[status] || ['text-ink-300', 'bg-ink-400', status || 'unknown']

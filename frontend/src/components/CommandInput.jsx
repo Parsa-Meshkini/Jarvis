@@ -1,16 +1,29 @@
-import { ArrowUp } from 'lucide-react'
+import { ArrowUp, Mic, Square } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Spinner } from './StatusBadge'
 
-const SUGGESTIONS = [
-  'Book me a haircut tomorrow afternoon',
-  'Find a quiet coffee shop near me',
-  'Am I free Friday evening?',
-]
+// The browser's own speech recognition — free, no API key. Absent in Firefox.
+const Recognition = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition)
 
 export default function CommandInput({ onSubmit, busy }) {
   const [value, setValue] = useState('')
+  const [listening, setListening] = useState(false)
   const ref = useRef(null)
+  const recognizer = useRef(null)
+
+  const listen = () => {
+    const rec = new Recognition()
+    rec.lang = navigator.language || 'en-US'
+    rec.interimResults = true
+    rec.onresult = (e) => setValue(Array.from(e.results).map((r) => r[0].transcript).join(''))
+    rec.onend = () => { setListening(false); ref.current?.focus() }
+    rec.onerror = () => setListening(false)
+    recognizer.current = rec
+    setValue('')
+    setListening(true)
+    rec.start()
+  }
+  const stopListening = () => recognizer.current?.stop()
 
   // "/" focuses the command bar from anywhere on the page.
   useEffect(() => {
@@ -46,23 +59,23 @@ export default function CommandInput({ onSubmit, busy }) {
           maxLength={1000}
           disabled={busy}
           autoComplete="off"
-          placeholder="Ask Jarvis to find, check or book something…"
+          placeholder={listening ? 'Listening…' : 'Ask Jarvis to find, book, ask or cancel something…'}
           className="min-w-0 flex-1 bg-transparent py-2 text-[15px] text-ink-100 placeholder:text-ink-500 focus:outline-none disabled:opacity-60"
         />
         <kbd className="hidden rounded-md border border-ink-700 px-1.5 py-0.5 font-mono text-xs text-ink-500 sm:block">/</kbd>
+        {Recognition && (
+          <button type="button" onClick={listening ? stopListening : listen} disabled={busy}
+            aria-label={listening ? 'Stop listening' : 'Speak a command'} aria-pressed={listening}
+            className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl transition-colors
+              ${listening ? 'bg-bad/15 text-bad' : 'text-ink-400 hover:bg-ink-800 hover:text-ink-100'}`}>
+            {listening ? <Square size={14} fill="currentColor" /> : <Mic size={18} />}
+          </button>
+        )}
         <button type="submit" disabled={busy || !value.trim()} aria-label="Run command"
           className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-brand text-white transition-colors hover:bg-brand/90 disabled:bg-ink-700 disabled:text-ink-400">
           {busy ? <Spinner /> : <ArrowUp size={18} />}
         </button>
       </form>
-      <div className="mt-3 flex flex-wrap gap-2">
-        {SUGGESTIONS.map((s) => (
-          <button key={s} type="button" disabled={busy} onClick={() => submit(s)}
-            className="chip transition-colors hover:border-brand/50 hover:text-ink-100 disabled:opacity-40">
-            {s}
-          </button>
-        ))}
-      </div>
     </div>
   )
 }

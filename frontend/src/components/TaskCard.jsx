@@ -1,11 +1,16 @@
 import { AlertTriangle, Trash2 } from 'lucide-react'
+import { waitingOnCall } from '../api'
+import ApprovalCard from './ApprovalCard'
+import SignalMark from './SignalMark'
 import StatusBadge, { Spinner } from './StatusBadge'
 import StepRow from './StepRow'
 
 const WORKING = { queued: 'Queued…', planning: 'Planning your request…', executing: 'Working on it…' }
 
-export default function TaskCard({ task, onDelete, onOpenVoice }) {
+export default function TaskCard({ task, onDelete, onOpenVoice, onDecided }) {
   const working = WORKING[task.status]
+  const approval = task.status === 'awaiting_approval' && task.steps?.find((s) => s.status === 'awaiting_approval')
+  const onCall = !working && waitingOnCall(task)
 
   return (
     <article className="card animate-fade-up p-5 sm:p-6">
@@ -18,8 +23,8 @@ export default function TaskCard({ task, onDelete, onOpenVoice }) {
           {task.goal && task.goal !== task.request && <p className="mt-1 text-sm text-ink-400">{task.goal}</p>}
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          <StatusBadge status={task.status} />
-          {onDelete && !working && (
+          <StatusBadge status={onCall ? 'calling' : task.status} />
+          {onDelete && !working && !onCall && (
             <button type="button" onClick={onDelete} className="btn-quiet" aria-label="Delete task">
               <Trash2 size={15} />
             </button>
@@ -31,6 +36,21 @@ export default function TaskCard({ task, onDelete, onOpenVoice }) {
         <div className="mt-5 flex items-center gap-3 rounded-xl bg-brand/5 px-4 py-3 text-sm text-brand-soft">
           <Spinner /> {working}
         </div>
+      )}
+
+      {approval && (
+        <div className="mt-5">
+          <ApprovalCard taskId={task.task_id} output={approval.output} onDecided={onDecided} />
+        </div>
+      )}
+
+      {onCall && (
+        <button type="button" onClick={onOpenVoice}
+          className="mt-5 flex w-full items-center gap-3 rounded-xl bg-brand-cyan/10 px-4 py-3 text-left text-sm text-ink-100">
+          <SignalMark live className="h-5 w-5 text-brand-cyan" />
+          <span className="flex-1">Jarvis is on the phone — this updates when the call ends.</span>
+          <span className="text-xs text-brand-soft">Listen in →</span>
+        </button>
       )}
 
       {task.error && (
@@ -45,7 +65,7 @@ export default function TaskCard({ task, onDelete, onOpenVoice }) {
       )}
 
       {task.steps?.length > 0 && (
-        <ol className="mt-5 space-y-2">
+        <ol className="mt-5 space-y-2" aria-label="Steps">
           {task.steps.map((step, i) => (
             <StepRow key={`${task.task_id}-${i}`} step={step} index={i} onOpenVoice={onOpenVoice} />
           ))}
