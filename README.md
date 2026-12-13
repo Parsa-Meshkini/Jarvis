@@ -154,6 +154,8 @@ pytest                         # against Postgres + Redis
 JARVIS_TEST_LITE=1 pytest      # SQLite and no Redis, to exercise the fallbacks
 ```
 
+CI runs both modes on every pull request, along with the dashboard build.
+
 If the dashboard shows a blank page after editing frontend code, restart the dev server: `docker compose restart frontend`.
 
 ## Project layout
