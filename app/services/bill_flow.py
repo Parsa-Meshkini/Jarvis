@@ -125,7 +125,7 @@ async def finish(call: dict, final_status: str) -> dict | None:
     if offers:
         listed = "; or ".join(offer_text(o) for o in offers)
         return {"status": "offered", "offers": offers,
-                "message": f"{business} will drop it to {listed}. Nothing was accepted, want me to accept?"}
+                "message": f"{business} will drop it to {listed}. Nothing was accepted, call them back to take one"}
     if final_status == "missed":
         return None
     if call.get("verification"):

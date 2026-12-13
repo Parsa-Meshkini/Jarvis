@@ -60,7 +60,7 @@ async def test_records_the_offer_and_never_accepts_it(signed, extractor, outcome
     done = outcomes[0]
     assert done["status"] == "offered" and done["offers"] == [OFFER]
     assert done["message"] == ("Rogers will drop it to $55/month for 12 months (2-year term). "
-                               "Nothing was accepted, want me to accept?")
+                               "Nothing was accepted, call them back to take one")
 
 
 async def test_accepting_in_any_words_is_replaced(signed, extractor):
