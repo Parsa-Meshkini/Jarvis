@@ -1,7 +1,7 @@
 import { PhoneIncoming, PhoneOutgoing } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { fetchCall, fetchCalls } from '../api'
-import { holdPhase } from '../lib/callPhase'
+import { holdPhase, offerText } from '../lib/callPhase'
 import StatusBadge from './StatusBadge'
 
 /** Runs `fn` now and then every `ms`, stopping when deps change or on unmount. */
@@ -48,9 +48,12 @@ function Transcript({ callId }) {
         </div>
         <StatusBadge status={call.status} />
       </div>
-      {(call.summary || call.answer) && (
+      {(call.summary || call.answer || call.offers?.length > 0) && (
         <div className="space-y-1 border-b border-ink-700/60 bg-ink-850 px-4 py-3 text-sm">
           {call.answer && <p className="text-ink-100"><span className="font-medium">Answer:</span> {call.answer}</p>}
+          {call.offers?.map((offer, i) => (
+            <p key={i} className="text-ink-100"><span className="font-medium">Offer:</span> {offerText(offer)}</p>
+          ))}
           {call.summary && <p className="text-ink-300">{call.summary}</p>}
         </div>
       )}

@@ -30,6 +30,9 @@ const STYLES = {
   'hold-timeout': ['text-warn', 'bg-warn', 'gave up on hold'],
   closed:         ['text-warn', 'bg-warn', 'closed'],
   stuck:          ['text-warn', 'bg-warn', 'stuck in menu'],
+  offered:        ['text-ok', 'bg-ok', 'got an offer'],
+  'no-offer':     ['text-ink-300', 'bg-ink-400', 'no offer'],
+  verification:   ['text-warn', 'bg-warn', 'needs you to verify'],
 }
 
 const LIVE = new Set([

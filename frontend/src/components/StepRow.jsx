@@ -1,8 +1,9 @@
 import {
   CalendarCheck, CalendarClock, CalendarPlus, CalendarX, ChevronDown, ExternalLink, Headset, MapPin,
-  MessageCircleQuestion, PackageSearch, Phone, Receipt, Route, Star, Wrench,
+  MessageCircleQuestion, PackageSearch, Phone, PiggyBank, Receipt, Route, Star, Wrench,
 } from 'lucide-react'
 import { useState } from 'react'
+import { offerText } from '../lib/callPhase'
 import Itinerary from './Itinerary'
 import QuoteTable from './QuoteTable'
 import StockTable from './StockTable'
@@ -18,11 +19,13 @@ const TOOLS = {
   reschedule_booking: { icon: CalendarClock, label: 'Call to reschedule' },
   cancel_booking:     { icon: CalendarX, label: 'Call to cancel' },
   hold_for_me:        { icon: Headset, label: 'Hold for me' },
+  lower_my_bill:      { icon: PiggyBank, label: 'Lower my bill' },
   add_to_calendar:    { icon: CalendarPlus, label: 'Add to calendar' },
   plan_day:           { icon: Route, label: 'Plan the day' },
 }
 const CALL_TOOLS = new Set([
   'call_business', 'ask_business', 'get_quotes', 'check_stock', 'reschedule_booking', 'cancel_booking', 'hold_for_me',
+  'lower_my_bill',
 ])
 
 const hm = (iso) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
@@ -79,6 +82,13 @@ function Message({ output }) {
         <blockquote className="border-l-2 border-ok pl-3 text-ink-100">{output.answer}</blockquote>
       ) : (
         <p className="text-ink-200">{output.message || 'Done.'}</p>
+      )}
+      {output.offers?.length > 0 && (
+        <ul className="space-y-1">
+          {output.offers.map((offer, i) => (
+            <li key={i} className="rounded-lg bg-ok/10 px-3 py-1.5 text-ink-100">{offerText(offer)}</li>
+          ))}
+        </ul>
       )}
       {output.link && (
         <a href={output.link} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-brand-soft hover:underline">

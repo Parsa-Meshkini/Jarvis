@@ -5,6 +5,14 @@ export function clock(iso) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
 }
 
+/** "$55/month for 12 months (2-year term)" */
+export function offerText(offer) {
+  let text = offer.price
+  if (offer.term) text += ` for ${offer.term}`
+  if (offer.conditions) text += ` (${offer.conditions})`
+  return text
+}
+
 /** "In the menu", "On hold 12:04", "Human answered, calling you"... or null for an ordinary call. */
 export function holdPhase(call) {
   switch (call?.status) {
