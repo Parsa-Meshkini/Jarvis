@@ -177,6 +177,8 @@ def _learn(tool: str, output: dict, facts: dict) -> None:
                 for r in results if r.get("phone_number") and not _same_place(r, regular)
             ]
         elif results:
+            # Places Google says are closed right now go last; unknown counts as open.
+            results = sorted(results, key=lambda r: r.get("open_now") is False)
             top = results[0]
             facts.update(business_name=top.get("name"), phone_number=top.get("phone_number"),
                          address=top.get("address"))

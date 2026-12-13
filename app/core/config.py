@@ -53,6 +53,9 @@ class Settings(BaseSettings):
     # Real calls to businesses one account can place per day (0 = no cap). Each
     # costs Twilio time, and one request can dial several places.
     MAX_CALLS_PER_DAY: int = 25
+    # Local hours (TIMEZONE) Jarvis may phone businesses, "HH:MM-HH:MM"; blank = any
+    # time. Not applied in test mode, where calls ring your own phone.
+    BUSINESS_CALL_HOURS: str = "08:00-21:00"
     # How long call records and transcripts stay in the Calls tab.
     CALL_HISTORY_DAYS: int = 30
     # Ask the user before any real call is placed.

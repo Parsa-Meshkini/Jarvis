@@ -7,6 +7,7 @@ Twilio keys, returns a clearly simulated result.
 import asyncio
 import logging
 import uuid
+from datetime import time
 
 from app.agents.memory import build_user_context
 from app.core import ratelimit
@@ -286,11 +287,36 @@ async def preview(tool: str, params: dict) -> dict:
 
 # ── Placing a call ────────────────────────────────────────────────────────────
 
+def calling_hours() -> tuple[time, time] | None:
+    """The BUSINESS_CALL_HOURS window, or None when calls are allowed any time."""
+    start, sep, end = settings.BUSINESS_CALL_HOURS.partition("-")
+    try:
+        return (time.fromisoformat(start.strip()), time.fromisoformat(end.strip())) if sep else None
+    except ValueError:
+        logger.warning("Ignoring BUSINESS_CALL_HOURS=%r, expected HH:MM-HH:MM", settings.BUSINESS_CALL_HOURS)
+        return None
+
+
+def outside_calling_hours() -> str | None:
+    """Why a business can't be called right now, or None when it can."""
+    hours = calling_hours()
+    if hours is None or settings.TEST_BUSINESS_PHONE:
+        return None
+    start, end = hours
+    current = now().time()
+    if start <= current < end:
+        return None
+    span = f"{friendly_time(start.strftime('%H:%M'))} and {friendly_time(end.strftime('%H:%M'))}"
+    return f"Jarvis only calls businesses between {span}, ask again then"
+
+
 async def place_call(**fields) -> dict:
     business = fields["business_name"]
     to_number, reason = _destination(fields.get("business_phone"))
     if not to_number:
         return {"status": "skipped", "business": business, "message": reason}
+    if late := outside_calling_hours():
+        return {"status": "skipped", "business": business, "message": late}
     public_url = await get_public_url()
     if not public_url:
         return {"status": "error", "business": business,
