@@ -67,7 +67,7 @@ export default function TaskCard({ task, onDelete, onOpenVoice, onDecided, onTas
       {task.steps?.length > 0 && (
         <ol className="mt-5 space-y-2" aria-label="Steps">
           {task.steps.map((step, i) => (
-            <StepRow key={`${task.task_id}-${i}`} step={step} index={i} taskId={task.task_id}
+            <StepRow key={`${task.task_id}-${i}`} step={step} index={i} taskId={task.task_id} steps={task.steps}
               onOpenVoice={onOpenVoice} onTaskStarted={onTaskStarted} />
           ))}
         </ol>

@@ -1,8 +1,9 @@
 import {
   CalendarCheck, CalendarClock, CalendarPlus, CalendarX, ChevronDown, ExternalLink, MapPin, MessageCircleQuestion,
-  PackageSearch, Phone, Receipt, Star, Wrench,
+  PackageSearch, Phone, Receipt, Route, Star, Wrench,
 } from 'lucide-react'
 import { useState } from 'react'
+import Itinerary from './Itinerary'
 import QuoteTable from './QuoteTable'
 import StockTable from './StockTable'
 import StatusBadge from './StatusBadge'
@@ -17,6 +18,7 @@ const TOOLS = {
   reschedule_booking: { icon: CalendarClock, label: 'Call to reschedule' },
   cancel_booking:     { icon: CalendarX, label: 'Call to cancel' },
   add_to_calendar:    { icon: CalendarPlus, label: 'Add to calendar' },
+  plan_day:           { icon: Route, label: 'Plan the day' },
 }
 const CALL_TOOLS = new Set(['call_business', 'ask_business', 'get_quotes', 'check_stock', 'reschedule_booking', 'cancel_booking'])
 
@@ -86,9 +88,10 @@ function Message({ output }) {
 
 const BODIES = { search_places: Places, check_calendar: Calendar }
 
-export default function StepRow({ step, index, taskId, onOpenVoice, onTaskStarted }) {
+export default function StepRow({ step, index, taskId, steps, onOpenVoice, onTaskStarted }) {
   const [open, setOpen] = useState(
-    step.tool === 'search_places' || step.status === 'failed' || (step.tool === 'get_quotes' && !!step.output?.quotes)
+    step.tool === 'search_places' || step.tool === 'plan_day' || step.status === 'failed'
+      || (step.tool === 'get_quotes' && !!step.output?.quotes)
       || (step.tool === 'check_stock' && !!step.output?.stores),
   )
   const meta = TOOLS[step.tool] || { icon: Wrench, label: step.tool }
@@ -122,7 +125,9 @@ export default function StepRow({ step, index, taskId, onOpenVoice, onTaskStarte
             ? <QuoteTable taskId={taskId} output={output} onTaskStarted={onTaskStarted} />
             : step.tool === 'check_stock' && output.stores
               ? <StockTable output={output} />
-              : <Body output={output} />}
+              : step.tool === 'plan_day' && output.itinerary
+                ? <Itinerary output={output} steps={steps} />
+                : <Body output={output} />}
           {CALL_TOOLS.has(step.tool) && output.call_id && onOpenVoice && (
             <button type="button" onClick={onOpenVoice} className="mt-2 text-xs text-brand-soft hover:underline">
               Follow the call →
