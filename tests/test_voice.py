@@ -449,6 +449,40 @@ async def test_repeat_bookings_are_prepared_for_approval(client, twilio_calls):
     assert task["steps"][1]["output"]["message"] == "Call Throne to book a haircut on Tue Jan 12, 2pm"
 
 
+async def test_stop_repeating_ends_the_series(client):
+    from datetime import date
+
+    user, headers = await make_user(client)
+    first = await bookings.record_booking({"user_id": user["id"], "business_name": "Throne", "service": "haircut",
+                                           "date": "2026-12-15", "booked_time": "2pm", "repeat_every_weeks": 4},
+                                          calendar_event_id=None)
+    # The next one in the series was already booked.
+    second = await bookings.record_booking({"user_id": user["id"], "business_name": "Throne", "service": "haircut",
+                                            "date": "2027-01-12", "booked_time": "2pm", "repeat_every_weeks": 4,
+                                            "series_id": first.series_id}, calendar_event_id=None)
+    other = await bookings.record_booking({"user_id": user["id"], "business_name": "Smile Dental", "service": "cleaning",
+                                           "date": "2026-12-20", "booked_time": "10am", "repeat_every_weeks": 26},
+                                          calendar_event_id=None)
+
+    res = await client.post(f"/bookings/{second.id}/stop-repeating", headers=headers)
+    assert res.status_code == 200 and res.json()["repeat_every_weeks"] is None
+    for booking in (first, second):
+        assert (await bookings.get_booking(user["id"], str(booking.id))).repeat_every_weeks is None
+    assert (await bookings.get_booking(user["id"], str(other.id))).repeat_every_weeks == 26
+    # Nothing more is prepared for the stopped series.
+    assert await bookings.schedule_repeats(today=date(2027, 2, 3)) == []
+
+
+async def test_stop_repeating_only_your_own_bookings(client):
+    ada, _ = await make_user(client)
+    _, grace = await make_user(client, email="grace@example.com")
+    booking = await bookings.record_booking({"user_id": ada["id"], "business_name": "Throne", "service": "haircut",
+                                             "date": "2026-12-15", "booked_time": "2pm", "repeat_every_weeks": 4},
+                                            calendar_event_id=None)
+    assert (await client.post(f"/bookings/{booking.id}/stop-repeating", headers=grace)).status_code == 404
+    assert (await client.post("/bookings/not-a-booking/stop-repeating", headers=grace)).status_code == 404
+
+
 # ── Inbound, audio, helpers ───────────────────────────────────────────────────
 
 async def test_inbound_call_recognises_user_by_phone(client, signed, monkeypatch):

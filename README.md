@@ -29,7 +29,7 @@ Jarvis:  ✓ Search places     High Altitude Barbershop · ★ 5.0
 - **Check stock**, "who has a PS5 in stock near me?": calls nearby stores one after another, asks if they have it, the price and whether they could hold one, and lists the stores that have it first. It never buys or reserves anything.
 - **Ask a question**, "call the pharmacy and ask if they're open Sunday".
 - **Reschedule or cancel** anything it booked, by calling the business back.
-- **Repeat bookings**, "every 4 weeks"; Jarvis prepares the next one and asks you first.
+- **Repeat bookings**, "every 4 weeks"; Jarvis prepares the next one and asks you first. Stop repeating from the booking in Upcoming.
 - **Learns your regulars**, remembers where you booked each service and calls it first next time (other places stay as backups); "book my usual haircut" goes straight there at your usual time.
 - **Plan a day of errands**, "Saturday: haircut in the morning, then lunch nearby, then pick up dry cleaning before 5". Jarvis finds each place, fits the stops around your calendar with travel time between them, shows the day as a timeline, then calls to book the stops that need it (each call still asks you first).
 - **Hold for me**, "call Rogers support and wait on hold for me": Jarvis gets through the phone menu, waits on hold

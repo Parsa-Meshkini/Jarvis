@@ -107,6 +107,20 @@ async def forget_regular(user_id: str, service: str) -> bool:
         return bool(matched)
 
 
+async def stop_repeating(user_id: str, booking_id: str) -> Booking | None:
+    """End a repeating series: the booking and the rest of its series stop scheduling new ones."""
+    booking = await get_booking(user_id, booking_id)
+    if booking is None:
+        return None
+    async with AsyncSessionLocal() as db:
+        same = Booking.series_id == booking.series_id if booking.series_id else Booking.id == booking.id
+        query = select(Booking).where(Booking.user_id == user_id, same)
+        for b in (await db.execute(query)).scalars().all():
+            b.repeat_every_weeks = None
+        await db.commit()
+    return await get_booking(user_id, booking_id)
+
+
 def _iso(value: str | None) -> str:
     try:
         return parse_date(value).isoformat()
