@@ -29,6 +29,7 @@ Jarvis:  ✓ Search places     High Altitude Barbershop · ★ 5.0
 - **Ask a question**, "call the pharmacy and ask if they're open Sunday".
 - **Reschedule or cancel** anything it booked, by calling the business back.
 - **Repeat bookings**, "every 4 weeks"; Jarvis prepares the next one and asks you first.
+- **Learns your regulars**, remembers where you booked each service and calls it first next time (other places stay as backups); "book my usual haircut" goes straight there at your usual time.
 
 **Talk like a person**, the conversation is written by the model from the whole call, so Jarvis reacts, corrects itself when misunderstood, and checks what it heard ("Sorry, did you say 3pm?"). Hard rules stay in code: it only uses facts you gave it, sticks to your time window, never books without a confirmed time, and ends the call when someone says goodbye. If a place can't help, it tries the next one.
 
@@ -158,6 +159,7 @@ scripts/       Twilio helpers
 | POST | `/tasks/{id}/quotes/{i}/book` | Book with a quoted business |
 | GET / POST / DELETE | `/memory`, `/memory/{key}` | Saved preferences |
 | GET | `/bookings` | Upcoming bookings |
+| GET / DELETE | `/regulars`, `/regulars/{service}` | The place last booked for each service, or forget one |
 | POST | `/bookings/{id}/cancel`, `/bookings/{id}/reschedule` | Change a booking (via a call) |
 | GET / PUT | `/voices`, `/voices/selected` | Jarvis's call voice |
 | GET | `/voice/calls`, `/voice/calls/{id}` | Calls, live transcripts and summaries |
