@@ -56,7 +56,7 @@ jobs:
           TEST_REDIS_URL: redis://localhost:6379/15
 
   frontend:
-    name: Dashboard build
+    name: Dashboard tests and build
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -69,4 +69,5 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
+      - run: npm test
       - run: npm run build
