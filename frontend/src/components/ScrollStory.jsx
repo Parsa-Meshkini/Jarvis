@@ -104,10 +104,11 @@ export default function ScrollStory() {
 
     let shown = 0 // eased scroll position, 0..STAGES
     let frame = 0
-    const clock = new THREE.Clock()
+    const clock = new THREE.Timer() // THREE.Clock is deprecated
     const tmp = new THREE.Color()
     const render = () => {
-      const t = clock.getElapsedTime()
+      clock.update()
+      const t = clock.getElapsed()
       const rect = section.current.getBoundingClientRect()
       const target = clamp(-rect.top / Math.max(rect.height - window.innerHeight, 1)) * STAGES
       shown += (target - shown) * 0.08 // a little inertia, like Apple's pages
