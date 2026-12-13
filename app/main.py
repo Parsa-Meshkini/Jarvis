@@ -11,6 +11,7 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from app.api.auth import router as auth_router
 from app.api.routes import router
 from app.api.voice import router as voice_router
+from app.core import heartbeat
 from app.core.config import settings
 from app.core.logging import setup_logging
 from app.core.redis import close_redis, get_redis
@@ -90,5 +91,7 @@ async def health():
         redis = bool(client and await client.ping())
     except Exception:
         redis = False
+    # None when there's no Redis to carry a heartbeat (tasks then run in the API).
+    worker = await heartbeat.worker_alive() if redis else None
     return {"status": "ok" if database else "degraded", "app": settings.APP_NAME,
-            "database": database, "redis": redis}
+            "database": database, "redis": redis, "worker": worker}
