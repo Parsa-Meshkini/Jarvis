@@ -77,6 +77,10 @@ async def test_delete_removes_account_and_data_but_not_other_users(client):
     assert res.json()["deleted"] == {"calls": 1, "tasks": 1, "bookings": 1, "memory": 1, "screening_rules": 1}
 
     assert (await client.get("/auth/me", headers=ada_headers)).status_code == 401
+    # The old token is dead everywhere, not just on /auth/me.
+    for path in ("/tasks", "/memory", "/bookings", "/voice/calls"):
+        assert (await client.get(path, headers=ada_headers)).status_code == 401, path
+    assert (await client.post("/command", json={"user_input": "hi"}, headers=ada_headers)).status_code == 401
     assert (await client.post("/auth/login", json={"email": "ada@example.com", "password": "correct-horse"})).status_code == 401
     for model in (Task, Booking, UserMemory):
         assert await _count(model, ada["id"]) == 0

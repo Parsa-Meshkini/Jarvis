@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime, timedelta, timezone
 
 import bcrypt
@@ -7,6 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.database import AsyncSessionLocal
 from app.models import User
 
 ALGORITHM = "HS256"
@@ -62,6 +64,14 @@ async def get_current_user(request: Request) -> dict:
     claims = decode_token(token)
     if not claims.get("sub"):
         raise HTTPException(status_code=401, detail="Invalid or expired token")
+    # Tokens outlive deleted accounts, so check the account is still there.
+    try:
+        user_id = uuid.UUID(claims["sub"])
+    except ValueError:
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+    async with AsyncSessionLocal() as db:
+        if await db.scalar(select(User.id).where(User.id == user_id)) is None:
+            raise HTTPException(status_code=401, detail="Account no longer exists")
     return claims
 
 
