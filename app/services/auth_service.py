@@ -1,81 +1,81 @@
-import uuid
-from datetime import datetime, timedelta
-from jose import JWTError, jwt
-from passlib.context import CryptContext
-from sqlalchemy import select
+from datetime import datetime, timedelta, timezone
+
+import bcrypt
+import jwt
+from fastapi import HTTPException, Request
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.models.task import User
-import os
-from fastapi import Depends, HTTPException, Request
 
-SECRET_KEY = os.getenv("SECRET_KEY", "jarvis-secret-key-change-in-production")
-ALGORITHM  = "HS256"
-TOKEN_EXPIRE_DAYS = 30
+from app.core.config import settings
+from app.models import User
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+ALGORITHM = "HS256"
+
+# Older versions stored this literal (hashed) as the password of Google-only
+# accounts, which let anyone sign in to them with it.
+LEGACY_GOOGLE_PASSWORD = "google-oauth"
 
 
 def hash_password(password: str) -> str:
-    return pwd_context.hash(password)
+    return bcrypt.hashpw(password.encode()[:72], bcrypt.gensalt()).decode()
 
 
-def verify_password(plain: str, hashed: str) -> bool:
-    return pwd_context.verify(plain, hashed)
+def verify_password(plain: str, hashed: str | None) -> bool:
+    if not hashed:
+        return False
+    try:
+        return bcrypt.checkpw(plain.encode()[:72], hashed.encode())
+    except ValueError:
+        return False
 
 
-def create_token(user_id: str, email: str) -> str:
-    expire = datetime.utcnow() + timedelta(days=TOKEN_EXPIRE_DAYS)
+def create_token(user_id: str, email: str, purpose: str = "session", expires: timedelta | None = None) -> str:
+    expire = datetime.now(timezone.utc) + (expires or timedelta(days=settings.TOKEN_EXPIRE_DAYS))
     return jwt.encode(
-        {"sub": user_id, "email": email, "exp": expire},
-        SECRET_KEY,
+        {"sub": user_id, "email": email, "purpose": purpose, "exp": expire},
+        settings.jwt_secret,
         algorithm=ALGORITHM,
     )
 
 
-def decode_token(token: str) -> dict:
+def decode_token(token: str, purpose: str = "session") -> dict:
     try:
-        return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-    except JWTError:
+        claims = jwt.decode(token, settings.jwt_secret, algorithms=[ALGORITHM])
+    except jwt.PyJWTError:
         return {}
+    # Tokens issued before `purpose` existed are session tokens.
+    if claims.get("purpose", "session") != purpose:
+        return {}
+    return claims
 
 
-def _extract_bearer_token(request: Request) -> str:
-    auth = request.headers.get("Authorization", "")
-    if not auth:
-        return ""
-    parts = auth.split(" ", 1)
-    if len(parts) != 2:
-        return ""
-    scheme, token = parts[0].strip().lower(), parts[1].strip()
-    if scheme != "bearer":
-        return ""
-    return token
+def _bearer_token(request: Request) -> str:
+    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+    return token.strip() if scheme.lower() == "bearer" else ""
 
 
 async def get_current_user(request: Request) -> dict:
-    """
-    FastAPI dependency that returns JWT claims.
-    Raises 401 when token is missing/invalid.
-    """
-    token = _extract_bearer_token(request)
+    """FastAPI dependency: returns the JWT claims or raises 401."""
+    token = _bearer_token(request)
     if not token:
         raise HTTPException(status_code=401, detail="Missing bearer token")
     claims = decode_token(token)
     if not claims.get("sub"):
-        raise HTTPException(status_code=401, detail="Invalid token")
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
     return claims
 
 
 async def get_user_by_email(email: str, db: AsyncSession) -> User | None:
-    result = await db.execute(select(User).where(User.email == email))
+    # lower() on both sides: rows from older versions kept the original casing.
+    result = await db.execute(select(User).where(func.lower(User.email) == email.strip().lower()))
     return result.scalar_one_or_none()
 
 
-async def create_user(name: str, email: str, password: str, db: AsyncSession) -> User:
+async def create_user(name: str, email: str, password: str | None, db: AsyncSession) -> User:
     user = User(
-        name=name,
-        email=email,
-        password=hash_password(password),
+        name=name.strip(),
+        email=email.strip().lower(),
+        password=hash_password(password) if password else None,
     )
     db.add(user)
     await db.commit()

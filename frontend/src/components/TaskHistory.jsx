@@ -1,44 +1,38 @@
-import { useEffect, useState } from 'react'
-import { fetchTasks } from '../api'
 import StatusBadge from './StatusBadge'
 
-export default function TaskHistory({ onSelect, selectedId, refreshTrigger }) {
-  const [tasks, setTasks]     = useState([])
-  const [loading, setLoading] = useState(true)
+function when(iso) {
+  const date = new Date(iso)
+  return date.toDateString() === new Date().toDateString()
+    ? date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    : date.toLocaleDateString([], { month: 'short', day: 'numeric' })
+}
 
-  useEffect(() => {
-    fetchTasks().then(setTasks).catch(console.error).finally(() => setLoading(false))
-  }, [refreshTrigger])
-
-  if (loading) return (
-    <div className="space-y-2 p-4">
-      {[...Array(3)].map((_, i) => <div key={i} className="h-14 bg-jarvis-dim/40 rounded-lg animate-pulse" />)}
-    </div>
-  )
-
-  if (!tasks.length) return (
-    <div className="p-4 text-center">
-      <p className="text-jarvis-muted text-xs font-mono">no tasks yet</p>
-    </div>
-  )
-
+export default function TaskHistory({ tasks, loading, selectedId, onSelect }) {
+  if (loading) {
+    return (
+      <div className="space-y-2 p-3">
+        {[0, 1, 2].map((i) => <div key={i} className="h-14 animate-pulse rounded-xl bg-ink-800/60" />)}
+      </div>
+    )
+  }
+  if (!tasks.length) {
+    return <p className="px-4 py-8 text-center text-sm text-ink-500">Your tasks will show up here.</p>
+  }
   return (
-    <div className="space-y-1 p-2">
-      {tasks.map(task => (
-        <button key={task.task_id} onClick={() => onSelect(task)}
-          className={`w-full text-left px-3 py-2.5 rounded-lg transition-colors
-            ${task.task_id === selectedId ? 'bg-jarvis-accent/10 border border-jarvis-accent/30' : 'hover:bg-jarvis-dim/40 border border-transparent'}`}>
-          <p className="text-jarvis-text text-xs truncate font-medium">{task.request || task.user_request}</p>
-          <div className="flex items-center justify-between mt-1">
-            <StatusBadge status={task.status || 'unknown'} />
-            {task.created_at && (
-              <span className="text-jarvis-muted text-xs font-mono">
-                {new Date(task.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-              </span>
-            )}
-          </div>
-        </button>
+    <ul className="space-y-1 p-2">
+      {tasks.map((task) => (
+        <li key={task.task_id}>
+          <button type="button" onClick={() => onSelect(task)} aria-current={task.task_id === selectedId || undefined}
+            className={`w-full rounded-xl px-3 py-2.5 text-left transition-colors
+              ${task.task_id === selectedId ? 'bg-ink-800' : 'hover:bg-ink-850'}`}>
+            <p className="truncate text-sm text-ink-100">{task.request}</p>
+            <div className="mt-1 flex items-center justify-between">
+              <StatusBadge status={task.status} />
+              <span className="text-[11px] text-ink-500">{when(task.created_at)}</span>
+            </div>
+          </button>
+        </li>
       ))}
-    </div>
+    </ul>
   )
 }

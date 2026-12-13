@@ -1,248 +1,207 @@
+import html
+import json
 import logging
-import urllib.parse
-from urllib.parse import urlencode
+import secrets
+import uuid
+from datetime import timedelta
+from urllib.parse import urlencode, urlparse
+
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import RedirectResponse, HTMLResponse
-from pydantic import BaseModel
+from fastapi.responses import HTMLResponse, RedirectResponse
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.database import get_db, AsyncSessionLocal
-from app.services.auth_service import (
-    get_user_by_email, create_user,
-    verify_password, create_token
-)
+
+from app.agents.memory import get_all_preferences, save_preference
 from app.core.config import settings
+from app.database import get_db
+from app.models import User
+from app.services.auth_service import (
+    LEGACY_GOOGLE_PASSWORD,
+    create_token,
+    create_user,
+    decode_token,
+    get_current_user,
+    get_user_by_email,
+    verify_password,
+)
 
 logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/auth", tags=["auth"])
 
-router = APIRouter(redirect_slashes=False)
-
-# 303 See Other — follow with GET (clearer than 307 for OAuth flows)
-_BROWSER_REDIRECT = 303
-
-GOOGLE_AUTH_URL  = "https://accounts.google.com/o/oauth2/v2/auth"
+GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
-GOOGLE_USER_URL  = "https://www.googleapis.com/oauth2/v2/userinfo"
+GOOGLE_USER_URL = "https://www.googleapis.com/oauth2/v2/userinfo"
+GOOGLE_SCOPES = "openid email profile https://www.googleapis.com/auth/calendar"
+STATE_COOKIE = "jarvis_oauth_state"
 
-# Scopes — profile + email + calendar
-GOOGLE_SCOPES = " ".join([
-    "openid",
-    "email",
-    "profile",
-    "https://www.googleapis.com/auth/calendar",
-])
+
+def _valid_email(value: str) -> str:
+    value = value.strip().lower()
+    local, _, domain = value.partition("@")
+    if not local or "." not in domain or " " in value or len(value) > 255:
+        raise ValueError("Enter a valid email address")
+    return value
 
 
 class RegisterRequest(BaseModel):
-    name:     str
-    email:    str
-    password: str
+    name: str = Field(min_length=1, max_length=100)
+    email: str
+    password: str = Field(min_length=8, max_length=128)
+
+    _email = field_validator("email")(_valid_email)
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Name cannot be blank")
+        return value.strip()
 
 
 class LoginRequest(BaseModel):
-    email:    str
-    password: str
+    email: str
+    password: str = Field(min_length=1, max_length=128)
 
 
-class AuthResponse(BaseModel):
-    token: str
-    user:  dict
+def _session(user: User) -> dict:
+    return {"token": create_token(str(user.id), user.email), "user": user.public()}
 
 
-@router.post("/auth/register", response_model=AuthResponse)
+@router.post("/register")
 async def register(body: RegisterRequest, db: AsyncSession = Depends(get_db)):
-    existing = await get_user_by_email(body.email, db)
-    if existing:
-        raise HTTPException(status_code=400, detail="Email already registered")
-    user  = await create_user(body.name, body.email, body.password, db)
-    token = create_token(str(user.id), user.email)
-    return AuthResponse(
-        token=token,
-        user={"id": str(user.id), "name": user.name, "email": user.email},
-    )
+    if await get_user_by_email(body.email, db):
+        raise HTTPException(status_code=409, detail="That email is already registered")
+    user = await create_user(body.name, body.email, body.password, db)
+    return _session(user)
 
 
-@router.post("/auth/login", response_model=AuthResponse)
+@router.post("/login")
 async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
     user = await get_user_by_email(body.email, db)
+    if user and body.password == LEGACY_GOOGLE_PASSWORD and verify_password(body.password, user.password):
+        # Close the old Google-placeholder password for good.
+        user.password = None
+        await db.commit()
+        user = None
     if not user or not verify_password(body.password, user.password):
+        if user and user.password is None:
+            raise HTTPException(status_code=401, detail="This account uses Google sign-in")
         raise HTTPException(status_code=401, detail="Invalid email or password")
-    token = create_token(str(user.id), user.email)
-    return AuthResponse(
-        token=token,
-        user={"id": str(user.id), "name": user.name, "email": user.email},
-    )
+    return _session(user)
 
 
-@router.get("/auth/google")
-@router.get("/auth/google/")
-async def google_login(request: Request):
-    """Redirect user to Google OAuth consent screen."""
-    # Use the configured redirect URI (must match Google Console exactly)
-    params = {
-        "client_id":     settings.GOOGLE_CLIENT_ID,
-        "redirect_uri":  settings.GOOGLE_REDIRECT_URI,
-        "response_type": "code",
-        "scope":         GOOGLE_SCOPES,
-        "access_type":   "offline",
-        "prompt":        "consent",
-    }
-    query = urllib.parse.urlencode(params)
-    redirect_to = f"{GOOGLE_AUTH_URL}?{query}"
-    logger.info(
-        "Google OAuth consent redirect host=%s (status HTML redirect)",
-        urllib.parse.urlparse(redirect_to).netloc,
-    )
-    safe_url = redirect_to.replace("\\", "\\\\").replace("'", "\\'")
-    html = f"""<!doctype html>
-<html>
-  <head>
-    <meta charset="utf-8" />
-    <title>Redirecting…</title>
-    <script>
-      window.location.replace('{safe_url}');
-    </script>
-  </head>
-  <body>
-    Redirecting to <a href="{redirect_to}">{redirect_to}</a>…
-  </body>
-</html>"""
+@router.get("/me")
+async def me(claims: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    try:
+        user = await db.get(User, uuid.UUID(claims["sub"]))
+    except ValueError:
+        user = None
+    if not user:
+        raise HTTPException(status_code=401, detail="Account no longer exists")
+    return user.public()
+
+
+# ── Google OAuth ──────────────────────────────────────────────────────────────
+
+def _origin(url: str) -> str:
+    parts = urlparse(url)
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def _html_redirect(url: str) -> HTMLResponse:
+    """Client-side redirect. Avoids browsers refusing an HTTPS (ngrok) → HTTP (localhost) 30x."""
     return HTMLResponse(
-        content=html,
-        status_code=200,
-        headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+        f"<!doctype html><meta charset='utf-8'><title>Redirecting…</title>"
+        f"<script>window.location.replace({json.dumps(url)})</script>"
+        f"<a href='{html.escape(url, quote=True)}'>Continue</a>",
+        headers={"Cache-Control": "no-store"},
     )
 
 
-def _frontend_redirect(path: str) -> RedirectResponse:
-    """Redirect browser to the SPA.
-
-    Using an HTML + JS redirect can avoid some browsers blocking https->http
-    navigation that sometimes happens with plain HTTP redirects.
-    """
-    base = settings.FRONTEND_URL.rstrip("/")
-    url = f"{base}{path}" if path.startswith("/") else f"{base}/{path}"
-
-    safe_url = url.replace("\\", "\\\\").replace("'", "\\'")
-    html = f"""<!doctype html>
-<html>
-  <head>
-    <meta charset="utf-8" />
-    <title>Redirecting…</title>
-    <script>
-      window.location.replace('{safe_url}');
-    </script>
-  </head>
-  <body>
-    Redirecting to <a href="{url}">{url}</a>…
-  </body>
-</html>"""
-    return HTMLResponse(content=html, status_code=200)
+def _frontend(path: str, **fragment: str) -> HTMLResponse:
+    url = f"{settings.FRONTEND_URL.rstrip('/')}{path}"
+    return _html_redirect(f"{url}#{urlencode(fragment)}" if fragment else url)
 
 
-@router.get("/auth/google/callback")
-async def google_callback(request: Request):
-    """Google redirects here after user consents (may include iss, scope, authuser, etc.)."""
+@router.get("/google")
+async def google_login(request: Request):
+    if not settings.google_oauth_configured:
+        raise HTTPException(status_code=503, detail="Google sign-in is not configured")
 
+    # The state cookie must be set on the host Google will redirect back to.
+    callback_origin = _origin(settings.GOOGLE_REDIRECT_URI)
+    if _origin(str(request.url)) != callback_origin:
+        return RedirectResponse(f"{callback_origin}/auth/google", status_code=303)
+
+    nonce = secrets.token_urlsafe(24)
+    state = create_token(nonce, "", purpose="oauth_state", expires=timedelta(minutes=10))
+    params = {
+        "client_id": settings.GOOGLE_CLIENT_ID,
+        "redirect_uri": settings.GOOGLE_REDIRECT_URI,
+        "response_type": "code",
+        "scope": GOOGLE_SCOPES,
+        "access_type": "offline",
+        "prompt": "consent",
+        "state": state,
+    }
+    response = RedirectResponse(f"{GOOGLE_AUTH_URL}?{urlencode(params)}", status_code=303)
+    response.set_cookie(
+        STATE_COOKIE, nonce, max_age=600, httponly=True, samesite="lax",
+        secure=settings.GOOGLE_REDIRECT_URI.startswith("https"),
+    )
+    return response
+
+
+@router.get("/google/callback")
+async def google_callback(request: Request, db: AsyncSession = Depends(get_db)):
     qp = request.query_params
-    error = qp.get("error")
-    code = qp.get("code")
+    if qp.get("error"):
+        return _frontend("/login", error=qp["error"])
 
-    if error:
-        logger.error(f"Google OAuth error: {error}")
-        return _frontend_redirect(f"/login?{urlencode({'error': error})}")
-
-    if not code or not str(code).strip():
-        logger.error(
-            "No code in callback — query keys: %s",
-            list(qp.keys()),
-        )
-        return _frontend_redirect(f"/login?{urlencode({'error': 'no_code'})}")
+    claims = decode_token(qp.get("state", ""), purpose="oauth_state")
+    if not claims or claims.get("sub") != request.cookies.get(STATE_COOKIE):
+        logger.warning("Google OAuth state mismatch")
+        return _frontend("/login", error="state_mismatch")
+    if not qp.get("code"):
+        return _frontend("/login", error="no_code")
 
     try:
-        # Avoid `get_db` dependency cleanup surprises by managing DB session here.
-        async with AsyncSessionLocal() as db:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                # Exchange code for tokens
-                token_res = await client.post(
-                    GOOGLE_TOKEN_URL,
-                    data={
-                        "code":          code,
-                        "client_id":     settings.GOOGLE_CLIENT_ID,
-                        "client_secret": settings.GOOGLE_CLIENT_SECRET,
-                        "redirect_uri":  settings.GOOGLE_REDIRECT_URI,
-                        "grant_type":    "authorization_code",
-                    },
-                )
-                tokens = token_res.json()
-                logger.info(f"Token exchange response: {token_res.status_code}")
+        async with httpx.AsyncClient(timeout=20) as client:
+            token_res = await client.post(GOOGLE_TOKEN_URL, data={
+                "code": qp["code"],
+                "client_id": settings.GOOGLE_CLIENT_ID,
+                "client_secret": settings.GOOGLE_CLIENT_SECRET,
+                "redirect_uri": settings.GOOGLE_REDIRECT_URI,
+                "grant_type": "authorization_code",
+            })
+            tokens = token_res.json()
+            if "access_token" not in tokens:
+                logger.error("Google token exchange failed: %s", tokens.get("error"))
+                return _frontend("/login", error="token_failed")
+            profile = (await client.get(
+                GOOGLE_USER_URL, headers={"Authorization": f"Bearer {tokens['access_token']}"}
+            )).json()
+    except httpx.HTTPError as exc:
+        logger.error("Google OAuth request failed: %s", exc)
+        return _frontend("/login", error="google_unreachable")
 
-                if "error" in tokens:
-                    logger.error(f"Token error: {tokens}")
-                    return _frontend_redirect(f"/login?{urlencode({'error': 'token_failed'})}")
+    email = profile.get("email")
+    if not email or not profile.get("verified_email", True):
+        return _frontend("/login", error="no_email")
 
-                # Get user info
-                user_res = await client.get(
-                    GOOGLE_USER_URL,
-                    headers={"Authorization": f"Bearer {tokens['access_token']}"},
-                )
-                google_user = user_res.json()
-                logger.info(f"Google user: {google_user.get('email')}")
+    user = await get_user_by_email(email, db)
+    is_new = user is None
+    if is_new:
+        user = await create_user(profile.get("name") or email.split("@")[0], email, None, db)
+    if tokens.get("refresh_token"):
+        user.google_refresh_token = tokens["refresh_token"]
+    await db.commit()
 
-            email = google_user.get("email")
-            name = google_user.get("name", email)
-            refresh_token = tokens.get("refresh_token", "")
+    user_id = str(user.id)
+    if "name" not in await get_all_preferences(user_id) and profile.get("given_name"):
+        await save_preference(user_id, "name", profile["given_name"])
 
-            if not email:
-                return _frontend_redirect(f"/login?{urlencode({'error': 'no_email'})}")
-
-            # Find or create user
-            user = await get_user_by_email(email, db)
-            is_new_user = False
-            if not user:
-                is_new_user = True
-                user = await create_user(
-                    name=name,
-                    email=email,
-                    password="google-oauth",
-                    db=db,
-                )
-
-            # Save Google tokens to memory (uses its own sessions internally)
-            if refresh_token:
-                from app.agents.memory import save_preference
-                await save_preference("google_refresh_token", refresh_token)
-                await save_preference("google_calendar_email", email)
-                await save_preference("name", name)
-
-            # Create JWT — must be url-encoded in query string (JWT can contain +, =, &)
-            token = create_token(str(user.id), user.email)
-            redirect_url = (
-                f"{settings.FRONTEND_URL.rstrip('/')}/auth/callback?"
-                + urlencode(
-                    {
-                        "token": token,
-                        "name": name,
-                        "email": email,
-                        "id": str(user.id),
-                        "is_new_user": "1" if is_new_user else "0",
-                    }
-                )
-            )
-            logger.info(
-                "Google OAuth redirect (FRONTEND_URL=%s, destination_host=%s)",
-                settings.FRONTEND_URL,
-                urllib.parse.urlparse(redirect_url).netloc,
-            )
-            return HTMLResponse(
-                content=f"""<!doctype html>
-<html><head><meta charset="utf-8" /><script>
-window.location.replace({redirect_url!r});
-</script></head><body>Redirecting…</body></html>""",
-                status_code=200,
-        headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
-            )
-
-    except Exception as exc:
-        logger.error(f"Google callback error: {exc}", exc_info=True)
-        return _frontend_redirect(f"/login?{urlencode({'error': 'server_error'})}")
+    response = _frontend("/auth/callback", token=create_token(user_id, user.email), new="1" if is_new else "0")
+    response.delete_cookie(STATE_COOKIE)
+    return response

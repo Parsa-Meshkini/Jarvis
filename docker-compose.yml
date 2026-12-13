@@ -1,81 +1,78 @@
-services:
+x-backend: &backend
+  build:
+    context: .
+    dockerfile: Dockerfile
+  env_file:
+    - path: .env
+      required: false
+  environment:
+    DATABASE_URL: postgresql+asyncpg://jarvis:jarvis@postgres:5432/jarvis
+    REDIS_URL: redis://redis:6379
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  volumes:
+    - .:/app
+    - audio:/tmp/jarvis-audio
+  restart: unless-stopped
 
+services:
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_USER:     jarvis
+      POSTGRES_USER: jarvis
       POSTGRES_PASSWORD: jarvis
-      POSTGRES_DB:       jarvis
+      POSTGRES_DB: jarvis
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test:     ["CMD-SHELL", "pg_isready -U jarvis"]
+      test: ["CMD-SHELL", "pg_isready -U jarvis"]
       interval: 5s
-      timeout:  5s
-      retries:  5
+      timeout: 5s
+      retries: 10
 
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
-      test:     ["CMD", "redis-cli", "ping"]
+      test: ["CMD", "redis-cli", "ping"]
       interval: 5s
-      timeout:  5s
-      retries:  5
+      timeout: 5s
+      retries: 10
 
   api:
-    build:
-      context:    .
-      dockerfile: Dockerfile
+    <<: *backend
     command: python run.py
     ports:
       - "8000:8000"
-    env_file:
-      - .env
-    environment:
-      DATABASE_URL: postgresql+asyncpg://jarvis:jarvis@postgres:5432/jarvis
-      REDIS_URL:    redis://redis:6379
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    volumes:
-      - .:/app
-    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
 
   worker:
-    build:
-      context:    .
-      dockerfile: Dockerfile
-    command: sh -c "PYTHONPATH=/app arq app.workers.agent_worker.WorkerSettings"
-    env_file:
-      - .env
-    environment:
-      DATABASE_URL: postgresql+asyncpg://jarvis:jarvis@postgres:5432/jarvis
-      REDIS_URL:    redis://redis:6379
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    volumes:
-      - .:/app
-    restart: unless-stopped
+    <<: *backend
+    command: arq app.workers.agent_worker.WorkerSettings
 
   frontend:
     image: node:20-alpine
     working_dir: /app
     command: sh -c "npm install && npm run dev -- --host"
+    environment:
+      VITE_API_URL: ${VITE_API_URL:-http://localhost:8000}
     ports:
       - "3000:3000"
     volumes:
       - ./frontend:/app
+      - frontend_node_modules:/app/node_modules
     depends_on:
       - api
     restart: unless-stopped
@@ -84,9 +81,9 @@ services:
     image: ngrok/ngrok:latest
     command: http api:8000 --log=stdout
     ports:
-      - "4040:4040"
+      - "127.0.0.1:4040:4040"
     environment:
-      NGROK_AUTHTOKEN: ${NGROK_AUTHTOKEN}
+      NGROK_AUTHTOKEN: ${NGROK_AUTHTOKEN:-}
     depends_on:
       - api
     restart: unless-stopped
@@ -94,3 +91,5 @@ services:
 volumes:
   postgres_data:
   redis_data:
+  audio:
+  frontend_node_modules:

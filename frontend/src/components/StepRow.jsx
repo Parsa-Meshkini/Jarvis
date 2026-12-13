@@ -1,50 +1,113 @@
+import { CalendarCheck, CalendarPlus, ChevronDown, ExternalLink, MapPin, Phone, Star, Wrench } from 'lucide-react'
 import { useState } from 'react'
 import StatusBadge from './StatusBadge'
 
-export default function StepRow({ step, index, delay = 0 }) {
-  const [expanded, setExpanded] = useState(false)
-  const output = step.output || step.result
-  let parsedOutput = null
-  if (output && typeof output === 'object') parsedOutput = output
-  else if (typeof output === 'string') {
-    try { parsedOutput = JSON.parse(output.replace(/'/g, '"')) } catch { parsedOutput = null }
-  }
+const TOOLS = {
+  search_places:   { icon: MapPin, label: 'Search places' },
+  check_calendar:  { icon: CalendarCheck, label: 'Check calendar' },
+  call_business:   { icon: Phone, label: 'Call business' },
+  add_to_calendar: { icon: CalendarPlus, label: 'Add to calendar' },
+}
+
+const hm = (iso) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+
+function Places({ output }) {
+  if (!output.results?.length) return <p className="text-ink-400">{output.message}</p>
+  return (
+    <ul className="divide-y divide-ink-700/60">
+      {output.results.map((place, i) => (
+        <li key={place.place_id || i} className="flex items-start justify-between gap-4 py-2.5 first:pt-0 last:pb-0">
+          <div className="min-w-0">
+            <p className="font-medium text-ink-100">
+              {place.name}
+              {i === 0 && <span className="ml-2 rounded-full bg-brand/15 px-2 py-0.5 text-[11px] text-brand-soft">top pick</span>}
+            </p>
+            <p className="truncate text-ink-400">{place.address}</p>
+            {place.phone_number && <p className="font-mono text-xs text-ink-400">{place.phone_number}</p>}
+          </div>
+          <div className="flex shrink-0 items-center gap-3 text-xs">
+            {place.open_now === true && <span className="text-ok">open now</span>}
+            {place.rating && (
+              <span className="inline-flex items-center gap-1 text-warn">
+                <Star size={12} fill="currentColor" /> {place.rating}
+              </span>
+            )}
+            {place.maps_url && (
+              <a href={place.maps_url} target="_blank" rel="noreferrer" className="text-ink-400 hover:text-ink-100"
+                aria-label={`Open ${place.name} in Google Maps`}>
+                <ExternalLink size={14} />
+              </a>
+            )}
+          </div>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function Calendar({ output }) {
+  return (
+    <div className="space-y-1.5">
+      <p className={output.status === 'error' ? 'text-bad' : output.available ? 'text-ok' : 'text-warn'}>{output.message}</p>
+      {output.busy_slots?.map((slot, i) => (
+        <p key={i} className="text-ink-300">{slot.title} · {hm(slot.start)}–{hm(slot.end)}</p>
+      ))}
+    </div>
+  )
+}
+
+function Message({ output }) {
+  return (
+    <div className="space-y-1.5">
+      <p className="text-ink-200">{output.message || 'Done.'}</p>
+      {output.link && (
+        <a href={output.link} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-brand-soft hover:underline">
+          Open in Google Calendar <ExternalLink size={12} />
+        </a>
+      )}
+    </div>
+  )
+}
+
+const BODIES = { search_places: Places, check_calendar: Calendar }
+
+export default function StepRow({ step, index, onOpenVoice }) {
+  const [open, setOpen] = useState(step.tool === 'search_places' || step.status === 'failed')
+  const meta = TOOLS[step.tool] || { icon: Wrench, label: step.tool }
+  const Icon = meta.icon
+  const output = step.output && typeof step.output === 'object' ? step.output : null
+  const Body = BODIES[step.tool] || Message
+  const headline = output?.top_pick?.name || output?.message
 
   return (
-    <div className="animate-slide-up border border-jarvis-border rounded-lg overflow-hidden"
-      style={{ animationDelay: `${delay}ms`, animationFillMode: 'both', opacity: 0 }}>
-      <button onClick={() => output && setExpanded(!expanded)}
-        className="w-full flex items-center gap-3 px-4 py-3 hover:bg-jarvis-dim/40 transition-colors text-left">
-        <span className="font-mono text-xs text-jarvis-muted w-5 shrink-0">{String(index + 1).padStart(2, '0')}</span>
-        <span className="font-mono text-sm text-jarvis-accent flex-1">{step.tool || step.name}</span>
-        {step.reason && <span className="text-xs text-jarvis-sub hidden sm:block flex-1 truncate">{step.reason}</span>}
+    <li className="animate-fade-up rounded-xl border border-ink-700/70 bg-ink-950/40" style={{ animationDelay: `${index * 60}ms` }}>
+      <button type="button" onClick={() => output && setOpen(!open)} aria-expanded={output ? open : undefined}
+        className="flex w-full items-center gap-3 px-4 py-3 text-left">
+        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-ink-800 text-ink-300">
+          <Icon size={16} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center gap-2 text-sm font-medium text-ink-100">
+            {meta.label}
+            {output?.simulated && (
+              <span className="rounded bg-warn/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-warn">simulated</span>
+            )}
+          </span>
+          {headline && !open && <span className="block truncate text-xs text-ink-400">{headline}</span>}
+        </span>
         <StatusBadge status={step.status} />
-        {output && <span className={`text-jarvis-muted text-xs transition-transform ${expanded ? 'rotate-180' : ''}`}>▾</span>}
+        {output && <ChevronDown size={16} className={`shrink-0 text-ink-500 transition-transform ${open ? 'rotate-180' : ''}`} />}
       </button>
-      {expanded && output && (
-        <div className="border-t border-jarvis-border bg-jarvis-bg px-4 py-3">
-          {parsedOutput?.results ? (
-            <div className="space-y-2">
-              {parsedOutput.results.map((r, i) => (
-                <div key={i} className="flex items-center justify-between text-xs py-1 border-b border-jarvis-border/50 last:border-0">
-                  <div>
-                    <span className="text-jarvis-text font-medium">{r.name}</span>
-                    <span className="text-jarvis-sub ml-2">{r.address}</span>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    {r.open_now === true && <span className="text-jarvis-green">open</span>}
-                    {r.rating && <span className="font-mono text-jarvis-amber">⭐ {r.rating}</span>}
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <pre className="font-mono text-xs text-jarvis-sub overflow-x-auto whitespace-pre-wrap">
-              {typeof output === 'string' ? output : JSON.stringify(output, null, 2)}
-            </pre>
+      {open && output && (
+        <div className="border-t border-ink-700/60 px-4 py-3 text-sm">
+          <Body output={output} />
+          {step.tool === 'call_business' && output.call_id && onOpenVoice && (
+            <button type="button" onClick={onOpenVoice} className="mt-2 text-xs text-brand-soft hover:underline">
+              Follow the call →
+            </button>
           )}
         </div>
       )}
-    </div>
+    </li>
   )
 }

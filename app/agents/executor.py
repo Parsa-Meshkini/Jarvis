@@ -1,106 +1,131 @@
+"""Runs a plan step by step, passing what each step learns to the next."""
 import logging
-from app.tools.calendar_tool import check_calendar, add_to_calendar
-from app.tools.search_tool   import search_salons, call_salon, confirm_booking
-from app.tools.calling       import call_business
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from app.tools.calendar_tool import add_to_calendar, check_calendar
+from app.tools.calling import call_business
+from app.tools.search_tool import search_places
 
 logger = logging.getLogger(__name__)
 
-TOOL_MAP = {
-    # Generic search — works for anything
-    "search_places":   search_salons,
-    "search_salons":   search_salons,
-
-    "call_salon":      call_salon,
-    "call_business":   call_business,
-    "confirm_booking": confirm_booking,
+TOOLS: dict[str, Callable[[dict], Awaitable[dict]]] = {
+    "search_places":   search_places,
     "check_calendar":  check_calendar,
+    "call_business":   call_business,
     "add_to_calendar": add_to_calendar,
 }
 
+# Names older prompts produced.
+ALIASES = {"search_salons": "search_places", "call_salon": "call_business"}
 
-async def execute_plan(plan: dict, user_id: str | None = None) -> dict:
-    steps   = plan.get("steps", [])
-    results = []
-    context = {"user_id": user_id} if user_id else {}
+StepCallback = Callable[[dict], Awaitable[None]]
 
-    for i, step in enumerate(steps):
-        tool_name = step.get("tool")
-        params    = step.get("params", {})
-        reason    = step.get("reason", "")
 
-        logger.info(f"Step {i+1}/{len(steps)}: {tool_name}")
+def _step_status(output: dict) -> str:
+    status = output.get("status")
+    if status in ("error", "failed"):
+        return "failed"
+    if status in ("skipped", "deferred"):
+        return status
+    return "completed"
 
-        merged_params = {**context, **params}
-        tool = TOOL_MAP.get(tool_name)
 
-        if not tool:
-            results.append({
-                "step":   i + 1,
-                "tool":   tool_name,
-                "status": "failed",
-                "reason": f"Tool '{tool_name}' not found",
-            })
-            logger.warning(f"Unknown tool: {tool_name}")
-            continue
+def _gate(tool: str, facts: dict) -> dict | None:
+    """Returns an output that replaces running `tool`, when earlier steps make it pointless."""
+    if tool == "call_business" and facts.get("searched") and not facts.get("business_name"):
+        return {"status": "skipped", "message": "No business was found to call"}
+    if tool == "add_to_calendar" and "call_status" in facts:
+        if facts["call_status"] == "calling":
+            return {"status": "deferred",
+                    "message": "Will be added to your calendar once the call confirms a time"}
+        if facts["call_status"] != "booked":
+            return {"status": "skipped", "message": "Nothing was booked, so nothing to add"}
+    return None
 
-        try:
-            output = await tool(merged_params)
-            results.append({
-                "step":   i + 1,
-                "tool":   tool_name,
-                "reason": reason,
-                "status": "completed",
-                "output": output,
-            })
-            if isinstance(output, dict):
-                if output.get("top_pick"):
-                    context["name"]       = output["top_pick"].get("name")
-                    context["salon_name"] = output["top_pick"].get("name")
-                if output.get("date"):
-                    context["date"] = output["date"]
-                if output.get("time"):
-                    context["time"] = output["time"]
-                context.update({k: v for k, v in output.items() if v})
 
-        except Exception as exc:
-            results.append({
-                "step":   i + 1,
-                "tool":   tool_name,
-                "status": "failed",
-                "error":  str(exc),
-            })
-            logger.error(f"Tool {tool_name} failed: {exc}")
+def _learn(tool: str, output: dict, facts: dict) -> None:
+    if tool == "search_places":
+        facts["searched"] = True
+        top = output.get("top_pick") or {}
+        if top:
+            facts.update(business_name=top.get("name"), phone_number=top.get("phone_number"),
+                         address=top.get("address"))
+    elif tool == "call_business":
+        facts["call_status"] = output.get("status")
+        if output.get("booked_time"):
+            facts["booked_time"] = output["booked_time"]
+        if output.get("simulated"):
+            # Don't write a real calendar event for a pretend booking.
+            facts["simulate"] = True
 
-    # Determine overall status
-    completed = [r for r in results if r["status"] == "completed"]
-    failed    = [r for r in results if r["status"] == "failed"]
 
-    if len(failed) == 0:
-        overall = "completed"
-    elif len(completed) == 0:
-        overall = "failed"
-    else:
-        overall = "partial"
-
-    # Build a human-readable summary
-    summary_parts = []
+def _summarize(results: list[dict]) -> str:
+    parts = []
     for r in results:
-        tool = r["tool"]
-        out  = r.get("output", {})
-        if tool == "search_places" and out.get("top_pick"):
-            summary_parts.append(f"Found {out['top_pick']['name']}")
+        out, tool = r.get("output") or {}, r["tool"]
+        if r["status"] == "failed":
+            parts.append(f"{tool} failed: {out.get('message') or 'error'}")
+        elif tool == "search_places" and out.get("top_pick"):
+            parts.append(f"Found {out['top_pick']['name']}")
         elif tool == "check_calendar":
-            avail = "free" if out.get("available") else "busy"
-            summary_parts.append(f"Calendar: {avail} on {out.get('date', 'requested date')}")
+            parts.append("You're free" if out.get("available") else "You have a conflict")
         elif tool == "call_business":
-            summary_parts.append(f"Called {out.get('business', 'business')}: {out.get('status', 'unknown')}")
-        elif tool == "add_to_calendar" and out.get("status") == "created":
-            summary_parts.append(f"Added to calendar: {out.get('title', 'appointment')}")
+            parts.append({
+                "booked": f"Booked with {out.get('business')}",
+                "calling": f"Calling {out.get('business')}",
+            }.get(out.get("status"), out.get("message") or "Call skipped"))
+        elif tool == "add_to_calendar":
+            parts.append("Added to calendar" if r["status"] == "completed" else out.get("message", ""))
+    return " → ".join(p for p in parts if p)
 
-    return {
-        "goal":    plan.get("goal", "unknown"),
-        "total":   len(steps),
-        "results": results,
-        "status":  overall,
-        "summary": " → ".join(summary_parts),
-    }
+
+async def execute_plan(
+    plan: dict,
+    user_id: str | None,
+    task_id: str | None = None,
+    on_step: StepCallback | None = None,
+) -> dict[str, Any]:
+    facts: dict[str, Any] = {}
+    results: list[dict] = []
+
+    for position, step in enumerate(plan.get("steps", [])):
+        tool_name = ALIASES.get(step["tool"], step["tool"])
+        tool = TOOLS.get(tool_name)
+        logger.info("Step %d: %s", position + 1, tool_name)
+
+        if tool is None:
+            output = {"status": "error", "message": f"Unknown tool '{step['tool']}'"}
+        elif (gated := _gate(tool_name, facts)) is not None:
+            output = gated
+        else:
+            # Facts learned from earlier steps beat the planner's guesses.
+            params = {**step.get("params", {}), **{k: v for k, v in facts.items() if v is not None},
+                      "user_id": user_id, "task_id": task_id}
+            try:
+                output = await tool(params)
+            except Exception as exc:
+                logger.exception("Tool %s failed", tool_name)
+                output = {"status": "error", "message": str(exc)}
+            _learn(tool_name, output, facts)
+
+        result = {
+            "position": position,
+            "tool": tool_name,
+            "reason": step.get("reason", ""),
+            "status": _step_status(output),
+            "output": output,
+        }
+        results.append(result)
+        if on_step:
+            await on_step(result)
+
+    statuses = [r["status"] for r in results]
+    if not results or "completed" not in statuses:
+        overall = "failed"
+    elif "failed" in statuses or "skipped" in statuses:
+        overall = "partial"
+    else:
+        overall = "completed"
+
+    return {"goal": plan.get("goal"), "status": overall, "results": results, "summary": _summarize(results)}

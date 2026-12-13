@@ -1,237 +1,202 @@
-// src/pages/Dashboard.jsx
-import { useState, useEffect } from 'react'
-import { useNavigate }   from 'react-router-dom'
-import useAuthStore      from '../store/authStore'
-import Header            from '../components/Header'
-import CommandInput      from '../components/CommandInput'
-import TaskCard          from '../components/TaskCard'
-import TaskHistory       from '../components/TaskHistory'
-import VoicePanel        from '../components/VoicePanel'
-import { sendCommand, pollTask, fetchMemory, saveMemory, deleteMemory } from '../api'
-import axios from 'axios'
+import { Brain, History, ListChecks, LogOut, Menu, Phone, X } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { checkHealth, deleteTask, errorMessage, fetchTasks, pollTask, sendCommand } from '../api'
+import CommandInput from '../components/CommandInput'
+import IntegrationNotice from '../components/IntegrationNotice'
+import Logo from '../components/Logo'
+import MemoryPanel from '../components/MemoryPanel'
+import TaskCard from '../components/TaskCard'
+import TaskHistory from '../components/TaskHistory'
+import VoicePanel from '../components/VoicePanel'
+import useAuthStore from '../store/authStore'
+
+const TABS = [
+  { id: 'task', label: 'Task', icon: ListChecks },
+  { id: 'voice', label: 'Calls', icon: Phone },
+  { id: 'memory', label: 'Memory', icon: Brain },
+]
+
+function ApiStatus() {
+  const [online, setOnline] = useState(null)
+  useEffect(() => {
+    const check = () => checkHealth().then((h) => setOnline(h.status === 'ok')).catch(() => setOnline(false))
+    check()
+    const timer = setInterval(check, 15000)
+    return () => clearInterval(timer)
+  }, [])
+  if (online === null) return null
+  return (
+    <span className={`hidden items-center gap-1.5 text-xs sm:inline-flex ${online ? 'text-ink-400' : 'text-bad'}`}>
+      <span className={`h-1.5 w-1.5 rounded-full ${online ? 'bg-ok' : 'bg-bad'}`} />
+      {online ? 'Online' : 'API offline'}
+    </span>
+  )
+}
+
+function EmptyState({ name }) {
+  return (
+    <div className="flex flex-col items-center px-6 py-16 text-center">
+      <img src="/jarvis-logo.svg" alt="" className="h-14 w-14 rounded-2xl" />
+      <h2 className="mt-5 font-display text-2xl font-bold text-ink-100">
+        What can I take off your plate{name ? `, ${name}` : ''}?
+      </h2>
+      <p className="mt-2 max-w-md text-sm text-ink-400">
+        Ask in plain words. Jarvis searches nearby, checks your calendar, calls to book and saves it — and shows every step here.
+      </p>
+    </div>
+  )
+}
 
 export default function Dashboard() {
-  const navigate             = useNavigate()
-  const { user, logout }     = useAuthStore()
-  const [loading, setLoading]         = useState(false)
-  const [activeTask, setActiveTask]   = useState(null)
-  const [error, setError]             = useState(null)
-  const [refresh, setRefresh]         = useState(0)
-  const [showHistory, setShowHistory] = useState(true)
-  const [tab, setTab]                 = useState('task')
-  const [memory, setMemory]           = useState({})
-  const [memKey, setMemKey]           = useState('')
-  const [memVal, setMemVal]           = useState('')
+  const navigate = useNavigate()
+  const { user, logout, refreshUser } = useAuthStore()
+  const [tasks, setTasks] = useState([])
+  const [loadingTasks, setLoadingTasks] = useState(true)
+  const [active, setActive] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [tab, setTab] = useState('task')
+  const [drawer, setDrawer] = useState(false)
+  const poll = useRef(null)
+
+  const loadTasks = useCallback(() =>
+    fetchTasks().then(setTasks).catch(() => {}).finally(() => setLoadingTasks(false)), [])
 
   useEffect(() => {
-    fetchMemory()
-      .then(d => setMemory(d.preferences || {}))
-      .catch(() => {})
-  }, [])
+    refreshUser().catch(() => {})
+    loadTasks()
+    return () => poll.current?.cancel()
+  }, [loadTasks, refreshUser])
 
-  const handleLogout = () => {
-    logout()
-    navigate('/')
-  }
-
-  const handleCommand = async (input) => {
-    setLoading(true)
-    setError(null)
-    setActiveTask(null)
-    setTab('task')
+  const follow = async (taskId) => {
+    poll.current?.cancel()
+    poll.current = pollTask(taskId, setActive)
     try {
-      const result = await sendCommand(input)
-      setActiveTask(result)
-      if (result.status === 'queued' && result.task_id) {
-        await pollTask(result.task_id, setActiveTask)
-      }
-      setRefresh(r => r + 1)
+      await poll.current
     } catch (err) {
-      setError(err.response?.data?.detail || err.message || 'Something went wrong.')
+      setError(errorMessage(err, err.message))
     } finally {
-      setLoading(false)
+      loadTasks()
     }
   }
 
-  const handleSaveMemory = async () => {
-    if (!memKey.trim() || !memVal.trim()) return
-    await saveMemory(memKey, memVal)
-    const d = await fetchMemory()
-    setMemory(d.preferences || {})
-    setMemKey(''); setMemVal('')
+  const run = async (text) => {
+    setBusy(true)
+    setError('')
+    setTab('task')
+    try {
+      const { task_id: id } = await sendCommand(text)
+      setActive({ task_id: id, request: text, status: 'queued', steps: [] })
+      loadTasks()
+      await follow(id)
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setBusy(false)
+    }
   }
 
-  const handleDeleteMemory = async (key) => {
-    await deleteMemory(key)
-    const d = await fetchMemory()
-    setMemory(d.preferences || {})
+  const select = (task) => {
+    poll.current?.cancel()
+    setActive(task)
+    setTab('task')
+    setDrawer(false)
   }
+
+  const remove = async () => {
+    if (!active || !window.confirm('Delete this task from your history?')) return
+    try {
+      await deleteTask(active.task_id)
+      setActive(null)
+      loadTasks()
+    } catch (err) {
+      setError(errorMessage(err))
+    }
+  }
+
+  const signOut = () => {
+    poll.current?.cancel()
+    logout()
+    navigate('/', { replace: true })
+  }
+
+  const firstName = user?.name?.split(' ')[0]
+
+  const sidebar = (
+    <>
+      <div className="flex items-center justify-between px-4 pb-2 pt-4">
+        <span className="flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-ink-500">
+          <History size={13} /> History
+        </span>
+        <button type="button" className="btn-quiet lg:hidden" onClick={() => setDrawer(false)} aria-label="Close history">
+          <X size={16} />
+        </button>
+      </div>
+      <div className="flex-1 overflow-y-auto">
+        <TaskHistory tasks={tasks} loading={loadingTasks} selectedId={active?.task_id} onSelect={select} />
+      </div>
+    </>
+  )
 
   return (
-    <div className="flex flex-col h-screen bg-jarvis-bg overflow-hidden">
-
-      {/* Header with user info */}
-      <header className="flex items-center justify-between px-6 py-4 border-b border-jarvis-border">
-        <div className="flex items-center gap-3">
-          <div className="w-8 h-8 rounded-lg bg-jarvis-accent/20 border border-jarvis-accent/40 flex items-center justify-center animate-glow-pulse">
-            {/* Replace the J div */}
-            <img src="/jarvis-logo.svg" alt="Jarvis" className="w-8 h-8 rounded-lg object-cover" />            
-          </div>
-          <div>
-            <h1 className="font-display text-jarvis-text text-lg leading-none">Jarvis</h1>
-            <p className="font-mono text-jarvis-muted text-xs mt-0.5">autonomous agent</p>
-          </div>
+    <div className="flex h-screen flex-col overflow-hidden">
+      <header className="flex h-16 shrink-0 items-center justify-between gap-4 border-b border-ink-800 px-4 sm:px-6">
+        <div className="flex items-center gap-2">
+          <button type="button" className="btn-quiet lg:hidden" onClick={() => setDrawer(true)} aria-label="Open history">
+            <Menu size={18} />
+          </button>
+          <Logo to="/dashboard" />
         </div>
-
-        <div className="flex items-center gap-4">
-          {/* API status */}
-          <div className="flex items-center gap-1.5 font-mono text-xs text-jarvis-green">
-            <span className="w-1.5 h-1.5 rounded-full bg-jarvis-green animate-pulse" />
-            api online
-          </div>
-
-          {/* User */}
-          <div className="flex items-center gap-2 border border-jarvis-border rounded-lg px-3 py-1.5">
-            <div className="w-5 h-5 rounded-full bg-jarvis-accent/30 flex items-center justify-center">
-              <span className="font-mono text-jarvis-accent text-xs">
-                {user?.name?.[0]?.toUpperCase() || 'U'}
+        <div className="flex items-center gap-3">
+          <ApiStatus />
+          {firstName && (
+            <span className="hidden items-center gap-2 rounded-full border border-ink-700 py-1 pl-1 pr-3 text-sm text-ink-200 sm:inline-flex">
+              <span className="grid h-6 w-6 place-items-center rounded-full bg-brand/20 text-xs font-semibold text-brand-soft">
+                {firstName[0].toUpperCase()}
               </span>
-            </div>
-            <span className="font-mono text-jarvis-sub text-xs">{user?.name || 'User'}</span>
-            <button
-              onClick={handleLogout}
-              className="font-mono text-jarvis-muted text-xs hover:text-jarvis-red transition-colors ml-1"
-            >
-              out
-            </button>
-          </div>
+              {firstName}
+            </span>
+          )}
+          <button type="button" className="btn-quiet" onClick={signOut} aria-label="Sign out" title="Sign out">
+            <LogOut size={16} />
+          </button>
         </div>
       </header>
 
-      <div className="flex flex-1 overflow-hidden">
-
-        {/* Sidebar */}
-        <aside className={`flex flex-col border-r border-jarvis-border transition-all duration-200 ${showHistory ? 'w-64' : 'w-0 overflow-hidden'}`}>
-          <div className="flex items-center justify-between px-4 py-3 border-b border-jarvis-border">
-            <span className="font-mono text-jarvis-sub text-xs uppercase tracking-widest">history</span>
-            <button onClick={() => setShowHistory(false)} className="text-jarvis-muted text-xs hover:text-jarvis-text">✕</button>
+      <div className="flex min-h-0 flex-1">
+        <aside className="hidden w-72 shrink-0 flex-col border-r border-ink-800 lg:flex">{sidebar}</aside>
+        {drawer && (
+          <div className="fixed inset-0 z-40 lg:hidden" role="dialog" aria-modal="true" aria-label="History">
+            <div className="absolute inset-0 bg-black/60" onClick={() => setDrawer(false)} />
+            <aside className="absolute inset-y-0 left-0 flex w-80 max-w-[85vw] flex-col bg-ink-900">{sidebar}</aside>
           </div>
-          <div className="flex-1 overflow-y-auto">
-            <TaskHistory onSelect={(t) => { setActiveTask(t); setTab('task') }} selectedId={activeTask?.task_id} refreshTrigger={refresh} />
-          </div>
-        </aside>
+        )}
 
-        <main className="flex-1 flex flex-col overflow-hidden relative">
-          {!showHistory && (
-            <button onClick={() => setShowHistory(true)}
-              className="absolute left-2 top-4 z-10 text-xs font-mono text-jarvis-muted border border-jarvis-border px-2 py-1 rounded hover:border-jarvis-accent hover:text-jarvis-accent transition-colors">
-              history
-            </button>
-          )}
+        <main className="min-w-0 flex-1 overflow-y-auto">
+          <div className="mx-auto max-w-3xl space-y-6 px-4 py-6 sm:px-6 sm:py-8">
+            <IntegrationNotice />
+            <CommandInput onSubmit={run} busy={busy} />
 
-          {/* Command bar */}
-          <div className="px-6 py-5 border-b border-jarvis-border">
-            <CommandInput onSubmit={handleCommand} loading={loading} />
-          </div>
+            <nav className="flex gap-1 border-b border-ink-800" aria-label="Sections">
+              {TABS.map(({ id, label, icon: Icon }) => (
+                <button key={id} type="button" onClick={() => setTab(id)} aria-current={tab === id ? 'page' : undefined}
+                  className={`-mb-px flex items-center gap-2 border-b-2 px-3 py-2.5 text-sm transition-colors
+                    ${tab === id ? 'border-brand text-ink-100' : 'border-transparent text-ink-400 hover:text-ink-200'}`}>
+                  <Icon size={15} /> {label}
+                </button>
+              ))}
+            </nav>
 
-          {/* Tabs */}
-          <div className="flex border-b border-jarvis-border px-6">
-            {['task', 'voice', 'memory'].map(t => (
-              <button key={t} onClick={() => setTab(t)}
-                className={`font-mono text-xs py-2.5 mr-6 border-b-2 transition-colors
-                  ${tab === t ? 'border-jarvis-accent text-jarvis-accent' : 'border-transparent text-jarvis-muted hover:text-jarvis-sub'}`}>
-                {t === 'voice' ? (
-                  <span className="flex items-center gap-1.5">
-                    📞 voice
-                  </span>
-                ) : t}
-              </button>
-            ))}
-          </div>
-
-          {/* Tab content */}
-          <div className="flex-1 overflow-y-auto px-6 py-4">
-
-            {/* Task tab */}
-            {tab === 'task' && (
-              <>
-                {loading && (
-                  <div className="flex flex-col items-center justify-center py-16 gap-4 animate-fade-in">
-                    <div className="relative w-12 h-12">
-                      <div className="absolute inset-0 border-2 border-jarvis-accent/20 rounded-full" />
-                      <div className="absolute inset-0 border-2 border-jarvis-accent border-t-transparent rounded-full animate-spin" />
-                    </div>
-                    <p className="font-mono text-jarvis-accent text-sm">
-                      {activeTask?.status === 'queued'    ? 'queued...'    :
-                       activeTask?.status === 'planning'  ? 'planning...'  :
-                       activeTask?.status === 'executing' ? 'executing...' : 'thinking...'}
-                    </p>
-                  </div>
-                )}
-                {error && !loading && (
-                  <div className="border border-jarvis-red/30 bg-jarvis-red/5 rounded-xl p-4 animate-fade-in">
-                    <p className="font-mono text-jarvis-red text-sm">error</p>
-                    <p className="text-jarvis-sub text-xs mt-1">{error}</p>
-                  </div>
-                )}
-                {activeTask && !loading && <TaskCard task={activeTask} isLatest={true} />}
-                {!activeTask && !loading && !error && (
-                  <div className="flex flex-col items-center justify-center py-20 gap-3">
-                    <img src="/jarvis-logo.svg" alt="Jarvis" className="w-16 h-16 rounded-2xl object-cover" />
-                    <p className="font-display text-jarvis-text text-xl">Ready, {user?.name || 'there'}</p>
-                    <p className="font-mono text-jarvis-muted text-xs">Give Jarvis a command above</p>
-                    <div className="flex flex-wrap gap-2 mt-4 justify-center max-w-md">
-                      {['🗓 calendar aware','📍 real location search','🤖 AI planning','📞 voice calling','💾 task history','🧠 memory'].map(f => (
-                        <span key={f} className="text-xs font-mono text-jarvis-muted border border-jarvis-border px-3 py-1.5 rounded-full">{f}</span>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </>
+            {error && (
+              <p role="alert" className="rounded-xl border border-bad/30 bg-bad/5 px-4 py-3 text-sm text-ink-200">{error}</p>
             )}
 
-            {/* Voice tab */}
+            {tab === 'task' && (active
+              ? <TaskCard task={active} onDelete={remove} onOpenVoice={() => setTab('voice')} />
+              : <EmptyState name={firstName} />)}
             {tab === 'voice' && <VoicePanel />}
-
-            {/* Memory tab */}
-            {tab === 'memory' && (
-              <div className="space-y-4 animate-fade-in">
-                <p className="font-mono text-jarvis-sub text-xs">
-                  Jarvis uses these preferences in every task automatically.
-                </p>
-                {Object.keys(memory).length > 0 ? (
-                  <div className="space-y-2 mb-4">
-                    {Object.entries(memory).map(([key, value]) => (
-                      <div key={key} className="flex items-center justify-between px-4 py-3 bg-jarvis-surface border border-jarvis-border rounded-lg">
-                        <div>
-                          <span className="font-mono text-jarvis-accent text-xs">{key}</span>
-                          <span className="text-jarvis-sub text-xs ml-3">{value}</span>
-                        </div>
-                        <button onClick={() => handleDeleteMemory(key)} className="text-jarvis-muted text-xs hover:text-jarvis-red transition-colors font-mono">delete</button>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-jarvis-muted text-xs font-mono mb-4">no preferences saved yet</p>
-                )}
-                <div className="border border-jarvis-border rounded-xl p-4 space-y-3">
-                  <p className="font-mono text-jarvis-sub text-xs">add preference</p>
-                  <div className="flex gap-2">
-                    <input value={memKey} onChange={e => setMemKey(e.target.value)} placeholder="key" className="flex-1 bg-jarvis-bg border border-jarvis-border rounded-lg px-3 py-2 text-xs font-mono text-jarvis-text placeholder:text-jarvis-muted outline-none focus:border-jarvis-accent" />
-                    <input value={memVal} onChange={e => setMemVal(e.target.value)} placeholder="value" className="flex-1 bg-jarvis-bg border border-jarvis-border rounded-lg px-3 py-2 text-xs font-mono text-jarvis-text placeholder:text-jarvis-muted outline-none focus:border-jarvis-accent" />
-                    <button onClick={handleSaveMemory} className="bg-jarvis-accent text-white text-xs font-mono px-4 py-2 rounded-lg hover:bg-jarvis-glow transition-colors">save</button>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {[{key:'location',value:'Toronto, ON'},{key:'preferred_time',value:'morning'},{key:'name',value: user?.name || 'User'}].map(s => (
-                      <button key={s.key} onClick={() => { setMemKey(s.key); setMemVal(s.value) }}
-                        className="text-xs font-mono text-jarvis-muted border border-jarvis-border px-2 py-1 rounded-full hover:border-jarvis-accent hover:text-jarvis-accent transition-colors">
-                        {s.key}: {s.value}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
+            {tab === 'memory' && <MemoryPanel />}
           </div>
         </main>
       </div>

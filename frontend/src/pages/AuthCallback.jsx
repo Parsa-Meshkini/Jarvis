@@ -1,52 +1,39 @@
 import { useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
-import useAuthStore from '../store/authStore'
+import { Spinner } from '../components/StatusBadge'
+import useAuthStore, { onboardedKey } from '../store/authStore'
 
+/** Google sign-in lands here with the session token in the URL fragment. */
 export default function AuthCallback() {
   const navigate = useNavigate()
-  const setAuth = useAuthStore((s) => s.setAuth)
+  const { setAuth, refreshUser } = useAuthStore()
   const done = useRef(false)
 
   useEffect(() => {
     if (done.current) return
-    const params = new URLSearchParams(window.location.search)
-    const err = params.get('error')
-    if (err) {
-      done.current = true
-      navigate(`/login?error=${encodeURIComponent(err)}`, { replace: true })
-      return
-    }
+    done.current = true
 
+    const params = new URLSearchParams(window.location.hash.slice(1))
+    window.history.replaceState(null, '', window.location.pathname) // drop the token from the address bar
     const token = params.get('token')
-    const name = params.get('name') ?? ''
-    const email = params.get('email') ?? ''
-    const id = params.get('id') ?? ''
-    const isNewUser = params.get('is_new_user') === '1'
-
-    if (!token?.trim()) {
-      done.current = true
+    if (!token) {
       navigate('/login?error=missing_token', { replace: true })
       return
     }
 
-    done.current = true
-    setAuth(
-      { id, name, email },
-      token
-    )
-    const onboardingKey = id ? `jarvis_onboarded_${id}` : null
-    const onboarded =
-      (onboardingKey ? localStorage.getItem(onboardingKey) === 'true' : false) ||
-      localStorage.getItem('jarvis_onboarded') === 'true'
-    navigate((isNewUser || !onboarded) ? '/onboarding' : '/dashboard', { replace: true })
-  }, [navigate, setAuth])
+    setAuth(null, token)
+    refreshUser()
+      .then((user) => {
+        const isNew = params.get('new') === '1'
+        const onboarded = localStorage.getItem(onboardedKey(user.id)) === 'true'
+        navigate(isNew || !onboarded ? '/onboarding' : '/dashboard', { replace: true })
+      })
+      .catch(() => navigate('/login?error=session_failed', { replace: true }))
+  }, [navigate, setAuth, refreshUser])
 
   return (
-    <div className="min-h-screen bg-jarvis-bg flex items-center justify-center">
-      <div className="text-center space-y-3">
-        <div className="w-10 h-10 border-2 border-jarvis-accent border-t-transparent rounded-full animate-spin mx-auto" />
-        <p className="font-mono text-jarvis-muted text-xs">signing you in...</p>
-      </div>
-    </div>
+    <main className="grid min-h-screen place-items-center">
+      <p className="flex items-center gap-3 text-sm text-ink-400"><Spinner /> Signing you in…</p>
+    </main>
   )
 }

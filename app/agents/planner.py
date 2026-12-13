@@ -1,32 +1,50 @@
 import json
-from app.services.llm_service import generate_plan
-from app.agents.prompts import SYSTEM_PROMPT
+import logging
+
+from app.agents.executor import TOOLS
 from app.agents.memory import build_user_context
+from app.agents.prompts import PLANNER_PROMPT
+from app.services.llm_service import complete_json
+from app.tools.timeparse import now
+
+logger = logging.getLogger(__name__)
+
+MAX_STEPS = 6
 
 
-async def plan_task(user_input: str) -> dict:
-    """
-    Uses LLM to create an execution plan.
-    Enriches the request with user memory context.
-    """
-    # Load user preferences from DB
-    context = await build_user_context()
-
-    # Build context string for the prompt
-    context_str = ""
-    if any(context.values()):
-        context_str = f"\n\nUSER CONTEXT (use this to personalise the plan):\n{json.dumps(context, indent=2)}"
-
-    plan = await generate_plan(
-        user_input=user_input + context_str,
-        system_prompt=SYSTEM_PROMPT,
+def _system_prompt() -> str:
+    current = now()
+    return PLANNER_PROMPT.format(
+        today=current.date().isoformat(),
+        weekday=current.strftime("%A"),
+        time=current.strftime("%H:%M"),
+        timezone=current.tzname(),
     )
 
-    if "steps" not in plan:
-        return {
-            "goal":       "unknown",
-            "steps":      [],
-            "raw_output": plan,
-        }
 
+def _normalise(plan: dict) -> dict:
+    steps = []
+    for raw in plan.get("steps") or []:
+        if not isinstance(raw, dict) or not raw.get("tool"):
+            continue
+        params = raw.get("params") if isinstance(raw.get("params"), dict) else {}
+        steps.append({"tool": str(raw["tool"]), "reason": str(raw.get("reason") or ""), "params": params})
+    return {"goal": str(plan.get("goal") or "Handle the request"), "steps": steps[:MAX_STEPS]}
+
+
+async def plan_task(user_input: str, user_id: str | None) -> dict:
+    """Ask the LLM for a plan, personalised with the user's saved preferences.
+
+    Raises LLMError when the model is unavailable or returns unusable output.
+    """
+    context = await build_user_context(user_id)
+    prompt = (
+        f"USER REQUEST: {user_input}\n\n"
+        f"USER CONTEXT:\n{json.dumps({k: v for k, v in context.items() if v}, indent=2)}"
+    )
+    plan = _normalise(await complete_json(_system_prompt(), prompt))
+
+    unknown = [s["tool"] for s in plan["steps"] if s["tool"] not in TOOLS]
+    if unknown:
+        logger.warning("Planner proposed unknown tools: %s", unknown)
     return plan

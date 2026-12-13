@@ -1,92 +1,80 @@
 import axios from 'axios'
 
-/** Backend origin — use VITE_API_URL in .env when API is not on localhost:8000 */
+/** Backend origin. Set VITE_API_URL when the API is not on localhost:8000. */
 export const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000'
 
-const BASE = API_BASE
+const api = axios.create({ baseURL: API_BASE, headers: { 'Content-Type': 'application/json' } })
 
-const api = axios.create({
-  baseURL: BASE,
-  headers: { 'Content-Type': 'application/json' },
-})
+let onUnauthorized = () => {}
+export const setUnauthorizedHandler = (fn) => { onUnauthorized = fn }
 
-// Attach token to every request
-api.interceptors.request.use(config => {
+api.interceptors.request.use((config) => {
   const token = localStorage.getItem('jarvis_token')
   if (token) config.headers.Authorization = `Bearer ${token}`
   return config
 })
 
-export const register = async (name, email, password) => {
-  const res = await api.post('/auth/register', { name, email, password })
-  return res.data
+api.interceptors.response.use(
+  (res) => res,
+  (err) => {
+    const isAuthCall = err.config?.url?.startsWith('/auth/login') || err.config?.url?.startsWith('/auth/register')
+    if (err.response?.status === 401 && !isAuthCall) onUnauthorized()
+    return Promise.reject(err)
+  },
+)
+
+/** Human-readable message from an API error (FastAPI detail strings or validation lists). */
+export function errorMessage(err, fallback = 'Something went wrong') {
+  const detail = err?.response?.data?.detail
+  if (typeof detail === 'string') return detail
+  if (Array.isArray(detail) && detail[0]?.msg) return detail[0].msg.replace(/^Value error, /, '')
+  if (err?.code === 'ERR_NETWORK') return 'Cannot reach the Jarvis API — is it running?'
+  return fallback
 }
 
-export const login = async (email, password) => {
-  const res = await api.post('/auth/login', { email, password })
-  return res.data
-}
+const data = (promise) => promise.then((res) => res.data)
 
-export const sendCommand = async (userInput) => {
-  const res = await api.post('/command', { user_input: userInput })
-  return res.data
-}
+export const register = (name, email, password) => data(api.post('/auth/register', { name, email, password }))
+export const login = (email, password) => data(api.post('/auth/login', { email, password }))
+export const fetchMe = () => data(api.get('/auth/me'))
 
-export const fetchTasks = async () => {
-  const res = await api.get('/tasks')
-  return res.data
-}
+export const checkHealth = () => data(api.get('/health'))
+export const fetchIntegrations = () => data(api.get('/integrations'))
 
-export const fetchTask = async (taskId) => {
-  const res = await api.get(`/tasks/${taskId}`)
-  return res.data
-}
+export const sendCommand = (userInput) => data(api.post('/command', { user_input: userInput }))
+export const fetchTasks = () => data(api.get('/tasks'))
+export const fetchTask = (taskId) => data(api.get(`/tasks/${taskId}`))
+export const deleteTask = (taskId) => data(api.delete(`/tasks/${taskId}`))
 
-export const checkHealth = async () => {
-  const res = await api.get('/health')
-  return res.data
-}
+export const fetchMemory = () => data(api.get('/memory'))
+export const saveMemory = (key, value) => data(api.post('/memory', { key, value }))
+export const deleteMemory = (key) => data(api.delete(`/memory/${encodeURIComponent(key)}`))
 
-export const fetchMemory = async () => {
-  const res = await api.get('/memory')
-  return res.data
-}
+export const fetchCalls = () => data(api.get('/voice/calls'))
+export const fetchCall = (callId) => data(api.get(`/voice/calls/${callId}`))
 
-export const saveMemory = async (key, value) => {
-  const res = await api.post('/memory', { key, value })
-  return res.data
-}
+const TERMINAL = ['completed', 'partial', 'failed']
 
-export const deleteMemory = async (key) => {
-  const res = await api.delete(`/memory/${key}`)
-  return res.data
-}
-
-export const fetchActiveVoiceCalls = async () => {
-  const res = await api.get('/voice/active')
-  return res.data
-}
-
-export const fetchVoiceStatus = async (callSid) => {
-  const res = await api.get(`/voice/status/${callSid}`)
-  return res.data
-}
-
-export const pollTask = async (taskId, onUpdate, intervalMs = 1500) => {
-  const terminal = ['completed', 'failed', 'partial']
-  return new Promise((resolve, reject) => {
-    const interval = setInterval(async () => {
+/** Polls a task until it finishes, calling onUpdate with each snapshot. */
+export function pollTask(taskId, onUpdate, { intervalMs = 1200, timeoutMs = 5 * 60_000 } = {}) {
+  const started = Date.now()
+  let timer
+  let stopped = false
+  const promise = new Promise((resolve, reject) => {
+    const tick = async () => {
+      if (stopped) return
       try {
         const task = await fetchTask(taskId)
         onUpdate(task)
-        if (terminal.includes(task.status)) {
-          clearInterval(interval)
-          resolve(task)
-        }
+        if (TERMINAL.includes(task.status)) return resolve(task)
+        if (Date.now() - started > timeoutMs) return reject(new Error('Jarvis is taking too long — check back in History.'))
+        timer = setTimeout(tick, intervalMs)
       } catch (err) {
-        clearInterval(interval)
         reject(err)
       }
-    }, intervalMs)
+    }
+    tick()
   })
+  promise.cancel = () => { stopped = true; clearTimeout(timer) }
+  return promise
 }

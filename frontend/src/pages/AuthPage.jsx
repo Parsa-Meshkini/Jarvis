@@ -1,173 +1,127 @@
-import { useState, useEffect } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
-import { login, register, API_BASE } from '../api'
-import useAuthStore from '../store/authStore'
+import { useEffect, useState } from 'react'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { API_BASE, errorMessage, login, register } from '../api'
+import Logo from '../components/Logo'
+import { Spinner } from '../components/StatusBadge'
+import useAuthStore, { onboardedKey } from '../store/authStore'
 
-export default function AuthPage({ mode = 'login' }) {
+const OAUTH_ERRORS = {
+  access_denied: 'Google sign-in was cancelled.',
+  state_mismatch: 'That sign-in link expired. Please try again.',
+  missing_token: 'Sign-in did not complete. Please try again.',
+  session_failed: 'Sign-in did not complete. Please try again.',
+  token_failed: 'Google could not verify the sign-in. Please try again.',
+  no_email: 'Your Google account did not share a verified email.',
+  google_unreachable: 'Could not reach Google. Check your connection and try again.',
+}
+
+function GoogleIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
+      <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+      <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+      <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+      <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+    </svg>
+  )
+}
+
+export default function AuthPage({ mode }) {
+  const isLogin = mode === 'login'
   const navigate = useNavigate()
-  const [searchParams, setSearchParams] = useSearchParams()
+  const [params, setParams] = useSearchParams()
   const setAuth = useAuthStore((s) => s.setAuth)
-  const [isLogin, setIsLogin] = useState(mode === 'login')
   const [form, setForm] = useState({ name: '', email: '', password: '' })
   const [error, setError] = useState('')
-  const [loading, setLoading] = useState(false)
+  const [busy, setBusy] = useState(false)
 
+  // OAuth errors arrive as ?error= (frontend redirects) or #error= (API redirects).
   useEffect(() => {
-    const q = searchParams.get('error')
-    if (q) {
-      const friendly =
-        q === 'missing_token'
-          ? 'Sign-in did not complete. Try Google again or use email and password.'
-          : q === 'access_denied'
-            ? 'Google sign-in was cancelled.'
-            : decodeURIComponent(q)
-      setError(friendly)
-      setSearchParams({}, { replace: true })
+    const code = params.get('error') || new URLSearchParams(window.location.hash.slice(1)).get('error')
+    if (code) {
+      setError(OAUTH_ERRORS[code] || 'Sign-in failed. Please try again.')
+      setParams({}, { replace: true })
+      window.history.replaceState(null, '', window.location.pathname)
     }
-  }, [searchParams, setSearchParams])
+  }, [params, setParams])
 
-  const handleSubmit = async (e) => {
+  useEffect(() => { setError('') }, [mode])
+
+  const set = (key) => (e) => setForm({ ...form, [key]: e.target.value })
+
+  const submit = async (e) => {
     e.preventDefault()
-    setLoading(true)
+    setBusy(true)
     setError('')
     try {
-      const data = isLogin
+      const { user, token } = isLogin
         ? await login(form.email, form.password)
         : await register(form.name, form.email, form.password)
-      setAuth(data.user, data.token)
-      navigate(isLogin ? '/dashboard' : '/onboarding')
+      setAuth(user, token)
+      const onboarded = localStorage.getItem(onboardedKey(user.id)) === 'true'
+      navigate(isLogin && onboarded ? '/dashboard' : '/onboarding', { replace: true })
     } catch (err) {
-      setError(err.response?.data?.detail || 'Something went wrong')
+      setError(errorMessage(err))
     } finally {
-      setLoading(false)
+      setBusy(false)
     }
   }
 
   return (
-    <div className="min-h-screen bg-jarvis-bg flex items-center justify-center px-4">
-      <div className="w-full max-w-md">
+    <main className="relative grid min-h-screen place-items-center overflow-hidden px-4 py-12">
+      <div aria-hidden className="pointer-events-none absolute -top-40 left-1/2 h-[32rem] w-[32rem] -translate-x-1/2 rounded-full bg-brand/20 blur-[120px]" />
+      <div className="relative w-full max-w-sm">
+        <div className="mb-8 flex justify-center"><Logo /></div>
 
-        {/* Logo */}
-        <div className="text-center mb-8">
-        <button onClick={() => navigate('/')} className="inline-flex items-center gap-3 hover:opacity-80 transition-opacity">
-          <img src="/jarvis-logo.svg" alt="Jarvis" className="w-10 h-10 rounded-xl object-cover" />
-          <span className="font-display text-jarvis-text text-xl">Jarvis</span>
-        </button>
-        </div>
-
-        {/* Card */}
-        <div className="bg-jarvis-surface border border-jarvis-border rounded-2xl p-8">
-          <h2 className="font-display text-2xl text-jarvis-text mb-1">
-            {isLogin ? 'Welcome back' : 'Create account'}
-          </h2>
-          <p className="font-mono text-jarvis-sub text-xs mb-6">
-            {isLogin ? 'Sign in to your Jarvis account' : 'Start automating your life'}
+        <div className="card p-6 sm:p-8">
+          <h1 className="font-display text-2xl font-bold text-ink-100">{isLogin ? 'Welcome back' : 'Create your account'}</h1>
+          <p className="mt-1 text-sm text-ink-400">
+            {isLogin ? 'Sign in to pick up where you left off.' : 'Hand off your errands in under a minute.'}
           </p>
 
-          {/* Google button — outside the form */}
-          <a
-            href={`${API_BASE}/auth/google`}
-            className="flex items-center justify-center gap-3 w-full border border-jarvis-border
-                       rounded-xl py-3 mb-4 hover:border-jarvis-accent/40 transition-colors"
-          >
-            <svg width="18" height="18" viewBox="0 0 48 48">
-              <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
-              <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
-              <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
-              <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
-            </svg>
-            <span className="font-mono text-jarvis-sub text-sm">continue with Google</span>
+          <a href={`${API_BASE}/auth/google`} className="btn-ghost mt-6 w-full py-3">
+            <GoogleIcon /> Continue with Google
           </a>
+          <p className="mt-2 text-center text-xs text-ink-500">Google also connects your calendar.</p>
 
-          {/* Divider */}
-          <div className="flex items-center gap-3 mb-4">
-            <div className="flex-1 h-px bg-jarvis-border" />
-            <span className="font-mono text-jarvis-muted text-xs">or</span>
-            <div className="flex-1 h-px bg-jarvis-border" />
+          <div className="my-6 flex items-center gap-3 text-xs text-ink-500">
+            <span className="h-px flex-1 bg-ink-700" /> or with email <span className="h-px flex-1 bg-ink-700" />
           </div>
 
-          {/* Email/password form */}
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form onSubmit={submit} className="space-y-4" noValidate>
             {!isLogin && (
               <div>
-                <label className="font-mono text-jarvis-sub text-xs mb-1.5 block">name</label>
-                <input
-                  type="text"
-                  value={form.name}
-                  onChange={e => setForm({ ...form, name: e.target.value })}
-                  placeholder="Your name"
-                  required
-                  className="w-full bg-jarvis-bg border border-jarvis-border rounded-lg px-4 py-3
-                             text-sm text-jarvis-text placeholder:text-jarvis-muted outline-none
-                             focus:border-jarvis-accent transition-colors"
-                />
+                <label htmlFor="name" className="label">Name</label>
+                <input id="name" className="input" autoComplete="name" required value={form.name} onChange={set('name')} />
               </div>
             )}
-
             <div>
-              <label className="font-mono text-jarvis-sub text-xs mb-1.5 block">email</label>
-              <input
-                type="email"
-                value={form.email}
-                onChange={e => setForm({ ...form, email: e.target.value })}
-                placeholder="you@example.com"
-                required
-                className="w-full bg-jarvis-bg border border-jarvis-border rounded-lg px-4 py-3
-                           text-sm text-jarvis-text placeholder:text-jarvis-muted outline-none
-                           focus:border-jarvis-accent transition-colors"
-              />
+              <label htmlFor="email" className="label">Email</label>
+              <input id="email" type="email" className="input" autoComplete="email" required
+                value={form.email} onChange={set('email')} />
+            </div>
+            <div>
+              <label htmlFor="password" className="label">Password</label>
+              <input id="password" type="password" className="input" required minLength={isLogin ? 1 : 8}
+                autoComplete={isLogin ? 'current-password' : 'new-password'} value={form.password} onChange={set('password')} />
+              {!isLogin && <p className="mt-1.5 text-xs text-ink-500">At least 8 characters.</p>}
             </div>
 
-            <div>
-              <label className="font-mono text-jarvis-sub text-xs mb-1.5 block">password</label>
-              <input
-                type="password"
-                value={form.password}
-                onChange={e => setForm({ ...form, password: e.target.value })}
-                placeholder="••••••••"
-                required
-                className="w-full bg-jarvis-bg border border-jarvis-border rounded-lg px-4 py-3
-                           text-sm text-jarvis-text placeholder:text-jarvis-muted outline-none
-                           focus:border-jarvis-accent transition-colors"
-              />
-            </div>
+            {error && <p role="alert" className="rounded-xl border border-bad/30 bg-bad/5 px-3 py-2 text-sm text-ink-200">{error}</p>}
 
-            {error && (
-              <p className="font-mono text-jarvis-red text-xs bg-jarvis-red/5
-                            border border-jarvis-red/20 rounded-lg px-3 py-2">
-                {error}
-              </p>
-            )}
-
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full bg-jarvis-accent text-white font-mono text-sm py-3 rounded-xl
-                         hover:bg-jarvis-glow transition-colors disabled:opacity-50 mt-2"
-            >
-              {loading ? (
-                <span className="flex items-center justify-center gap-2">
-                  <span className="w-3.5 h-3.5 border border-white/30 border-t-white rounded-full animate-spin" />
-                  {isLogin ? 'signing in...' : 'creating account...'}
-                </span>
-              ) : (
-                isLogin ? 'sign in' : 'create account'
-              )}
+            <button type="submit" className="btn-primary w-full py-3" disabled={busy}>
+              {busy && <Spinner />} {isLogin ? 'Sign in' : 'Create account'}
             </button>
           </form>
-
-          <p className="text-center font-mono text-jarvis-muted text-xs mt-6">
-            {isLogin ? "Don't have an account?" : 'Already have an account?'}
-            {' '}
-            <button
-              onClick={() => setIsLogin(!isLogin)}
-              className="text-jarvis-accent hover:underline"
-            >
-              {isLogin ? 'sign up' : 'sign in'}
-            </button>
-          </p>
         </div>
+
+        <p className="mt-6 text-center text-sm text-ink-400">
+          {isLogin ? 'New to Jarvis? ' : 'Already have an account? '}
+          <Link to={isLogin ? '/signup' : '/login'} className="font-medium text-brand-soft hover:underline">
+            {isLogin ? 'Create an account' : 'Sign in'}
+          </Link>
+        </p>
       </div>
-    </div>
+    </main>
   )
 }

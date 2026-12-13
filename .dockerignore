@@ -1,9 +1,11 @@
+.git/
+.venv/
 venv/
 __pycache__/
-*.pyc
-*.pyo
+*.py[cod]
+.pytest_cache/
 .env
-.git/
+.env.*
 frontend/
 node_modules/
 *.log

@@ -1,37 +1,44 @@
+/** @type {import('tailwindcss').Config} */
 export default {
   content: ['./index.html', './src/**/*.{js,jsx}'],
   theme: {
     extend: {
       fontFamily: {
-        display: ['"DM Serif Display"', 'serif'],
-        mono:    ['"JetBrains Mono"', 'monospace'],
-        body:    ['"DM Sans"', 'sans-serif'],
+        display: ['Syne', 'system-ui', 'sans-serif'],
+        body: ['"DM Sans"', 'system-ui', 'sans-serif'],
+        mono: ['"JetBrains Mono"', 'ui-monospace', 'monospace'],
       },
       colors: {
-        jarvis: {
-          bg:      '#0A0A0F',
-          surface: '#111118',
-          border:  '#1E1E2E',
-          dim:     '#2A2A3E',
-          accent:  '#6C63FF',
-          glow:    '#8B83FF',
-          amber:   '#F59E0B',
-          green:   '#10B981',
-          red:     '#EF4444',
-          muted:   '#4A4A6A',
-          text:    '#E2E2F0',
-          sub:     '#8888AA',
-        }
+        ink: {
+          950: '#07070C',
+          900: '#0B0B12',
+          850: '#101019',
+          800: '#151521',
+          700: '#1F1F2E',
+          600: '#2B2B3D',
+          500: '#4A4A63',
+          400: '#71718C',
+          300: '#9C9CB4',
+          200: '#C8C8D8',
+          100: '#ECECF4',
+        },
+        brand: {
+          DEFAULT: '#6C63FF',
+          soft: '#8B84FF',
+          cyan: '#33D1FF',
+        },
+        ok: '#22C55E',
+        warn: '#F5A524',
+        bad: '#F05252',
       },
-      animation: {
-        'fade-in':    'fadeIn 0.4s ease forwards',
-        'slide-up':   'slideUp 0.3s ease forwards',
-        'glow-pulse': 'glowPulse 2s ease-in-out infinite',
+      backgroundImage: {
+        'brand-gradient': 'linear-gradient(135deg, #6C63FF 0%, #33D1FF 100%)',
       },
       keyframes: {
-        fadeIn:    { from: { opacity: '0' }, to: { opacity: '1' } },
-        slideUp:   { from: { opacity: '0', transform: 'translateY(12px)' }, to: { opacity: '1', transform: 'translateY(0)' } },
-        glowPulse: { '0%, 100%': { boxShadow: '0 0 8px #6C63FF44' }, '50%': { boxShadow: '0 0 24px #6C63FF88' } },
+        'fade-up': { from: { opacity: '0', transform: 'translateY(8px)' }, to: { opacity: '1', transform: 'none' } },
+      },
+      animation: {
+        'fade-up': 'fade-up 0.35s cubic-bezier(0.16,1,0.3,1) both',
       },
     },
   },

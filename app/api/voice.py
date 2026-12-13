@@ -1,707 +1,373 @@
-import asyncio
-import logging
-import os
-import json
-from fastapi import APIRouter, Request, Form, Depends
-from fastapi.responses import Response
-from app.core.config import settings
-from app.services.auth_service import get_current_user
-import httpx
-import redis as redis_sync
-from typing import Any
-import re
-from datetime import datetime, timezone
+"""Twilio voice webhooks and the dashboard's call endpoints.
 
-logger        = logging.getLogger(__name__)
-router        = APIRouter()
-conversations: dict[str, list] = {}
-_ngrok_url:   str = ""
-
-_PLACEHOLDER_NAMES = {
-    "my client",
-    "client",
-    "the client",
-    "unknown",
-    "n/a",
-    "na",
-}
-
-
-def _is_placeholder_name(name: str) -> bool:
-    n = (name or "").strip().lower()
-    return (not n) or (n in _PLACEHOLDER_NAMES)
-
-
-# ── ngrok ─────────────────────────────────────────────────────────────────────
-
-async def get_ngrok_url() -> str:
-    global _ngrok_url
-    if _ngrok_url:
-        return _ngrok_url
-    for _ in range(10):
-        try:
-            async with httpx.AsyncClient(timeout=3) as client:
-                res  = await client.get("http://ngrok:4040/api/tunnels")
-                data = res.json()
-                for tunnel in data.get("tunnels", []):
-                    if tunnel.get("proto") == "https":
-                        _ngrok_url = tunnel["public_url"]
-                        logger.info(f"ngrok URL: {_ngrok_url}")
-                        return _ngrok_url
-        except Exception:
-            pass
-        await asyncio.sleep(2)
-    return os.getenv("NGROK_URL", "")
-
-
-# ── Redis history ──────────────────────────────────────────────────────────────
-
-def _get_redis_client():
-    try:
-        url        = settings.REDIS_URL.replace("redis://", "")
-        host, port = url.split(":")
-        return redis_sync.Redis(
-            host=host, port=int(port),
-            decode_responses=True,
-            socket_connect_timeout=3,
-        )
-    except Exception as exc:
-        logger.error(f"Redis connection failed: {exc}")
-        return None
-
-
-def _get_history(call_sid: str) -> list:
-    r = _get_redis_client()
-    if r:
-        try:
-            data = r.get(f"voice:{call_sid}")
-            if data:
-                history = json.loads(data)
-                logger.info(f"[Memory] Loaded {len(history)} turns for {call_sid}")
-                return history
-        except Exception as exc:
-            logger.error(f"[Memory] Load failed: {exc}")
-    return conversations.get(call_sid, [])
-
-
-def _sync_booking_transcript(call_sid: str, history: list) -> None:
-    """Keep outbound booking_calls in sync for the dashboard."""
-    try:
-        from app.tools.calling import booking_calls
-
-        if call_sid in booking_calls:
-            booking_calls[call_sid]["transcript"] = [
-                {"role": m["role"], "content": m["content"]} for m in history
-            ]
-    except Exception as exc:
-        logger.debug(f"Booking transcript sync skipped: {exc}")
-
-
-def _save_history(call_sid: str, history: list) -> None:
-    r = _get_redis_client()
-    if r:
-        try:
-            r.setex(f"voice:{call_sid}", 3600, json.dumps(history))
-            logger.info(f"[Memory] Saved {len(history)} turns for {call_sid}")
-            conversations[call_sid] = history
-            _sync_booking_transcript(call_sid, history)
-            return
-        except Exception as exc:
-            logger.error(f"[Memory] Save failed: {exc}")
-    conversations[call_sid] = history
-    _sync_booking_transcript(call_sid, history)
-    # Persist summary meta for cross-process dashboard visibility.
-    last = history[-1]["content"] if history else ""
-    _set_meta(call_sid, {"turns": len(history), "last_message": last})
-
-
-# ── Redis call state (slot filling) ───────────────────────────────────────────
-
-def _get_state(call_sid: str) -> dict[str, Any]:
-    """
-    Per-call slot state to keep the voice agent stable.
-    Stored in Redis when available; falls back to in-memory.
-    """
-    r = _get_redis_client()
-    if r:
-        try:
-            data = r.get(f"voice_state:{call_sid}")
-            if data:
-                return json.loads(data)
-        except Exception as exc:
-            logger.error(f"[State] Load failed: {exc}")
-    return conversations.get(f"{call_sid}:state", {}) or {}
-
-
-def _save_state(call_sid: str, state: dict[str, Any]) -> None:
-    r = _get_redis_client()
-    if r:
-        try:
-            r.setex(f"voice_state:{call_sid}", 3600, json.dumps(state))
-            conversations[f"{call_sid}:state"] = state
-            return
-        except Exception as exc:
-            logger.error(f"[State] Save failed: {exc}")
-    conversations[f"{call_sid}:state"] = state
-
-
-def _merge_state(old: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
-    out = dict(old or {})
-    for k, v in (patch or {}).items():
-        if v is None:
-            continue
-        if isinstance(v, str) and not v.strip():
-            continue
-        out[k] = v
-    return out
-
-
-def _get_owner(call_sid: str) -> str:
-    r = _get_redis_client()
-    if r:
-        try:
-            return r.get(f"voice_owner:{call_sid}") or ""
-        except Exception:
-            return ""
-    return ""
-
-
-def _set_owner(call_sid: str, user_id: str) -> None:
-    if not user_id:
-        return
-    r = _get_redis_client()
-    if r:
-        try:
-            r.setex(f"voice_owner:{call_sid}", 3600, user_id)
-        except Exception:
-            pass
-
-
-def _get_meta(call_sid: str) -> dict[str, Any]:
-    r = _get_redis_client()
-    if r:
-        try:
-            data = r.get(f"voice_meta:{call_sid}")
-            return json.loads(data) if data else {}
-        except Exception:
-            return {}
-    return {}
-
-
-def _set_meta(call_sid: str, patch: dict[str, Any]) -> None:
-    r = _get_redis_client()
-    if not r:
-        return
-    try:
-        meta = _get_meta(call_sid)
-        meta.update({k: v for k, v in (patch or {}).items() if v is not None})
-        meta["updated_at"] = datetime.now(timezone.utc).isoformat()
-        r.setex(f"voice_meta:{call_sid}", 3600, json.dumps(meta))
-    except Exception:
-        pass
-
-
-# ── OpenAI brain ───────────────────────────────────────────────────────────────
-
-async def _get_jarvis_reply(user_input: str, history: list, call_sid: str) -> str:
-    from openai import AsyncOpenAI
-    from app.agents.memory import build_user_context
-
-    client  = AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
-    context = await build_user_context()
-
-    system = f"""You are Jarvis, a helpful AI assistant on a phone call.
-
-ABOUT THE USER:
-- Name: {context.get('name', 'unknown')}
-- Location: {context.get('location', 'unknown')}
-- Preferred time: {context.get('preferred_time', 'afternoon')}
-- Phone: {context.get('phone', 'not provided')}
-
-RULES:
-- Keep responses SHORT — 1 to 3 sentences maximum
-- Never use markdown, bullet points, asterisks, or special characters
-- Speak naturally as if talking on the phone
-- Be warm, helpful and decisive
-- When asked for a name, give the user's name: {context.get('name', 'unknown')}
-- When asked for a phone number, say you will follow up by message
-
-BOOKING FLOW:
-- When given available times, PICK THE FIRST ONE and confirm immediately
-- When user says yes, confirm and wrap up
-- Do NOT ask for the same information twice"""
-
-    messages = [{"role": "system", "content": system}]
-    for msg in history[:-1]:
-        messages.append({
-            "role": "assistant" if msg["role"] == "assistant" else "user",
-            "content": msg["content"],
-        })
-    messages.append({"role": "user", "content": user_input})
-
-    logger.info(f"[{call_sid}] OpenAI — {len(messages)} messages, user={context.get('name')}")
-
-    try:
-        response = await client.chat.completions.create(
-            model="gpt-4o-mini",
-            messages=messages,
-            max_tokens=150,
-            temperature=0.7,
-        )
-        reply = (response.choices[0].message.content
-                 .strip()
-                 .replace("*", "")
-                 .replace("#", "")
-                 .replace("`", ""))
-        logger.info(f"[{call_sid}] Jarvis replied: '{reply}'")
-        return reply
-    except Exception as exc:
-        logger.error(f"[{call_sid}] OpenAI error: {exc}")
-        return "I am having a little trouble, could you say that again please?"
-
-
-async def _extract_booking_signal(
-    business_utterance: str,
-    history: list,
-    call_sid: str,
-    state: dict[str, Any],
-) -> dict[str, Any]:
-    """
-    JSON-only classifier/extractor to reduce hallucinations.
-    It decides what the business is asking for, and extracts any concrete details.
-    """
-    from openai import AsyncOpenAI
-    from app.agents.memory import build_user_context
-
-    client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
-
-    system = """You are a JSON-only extractor for a phone booking assistant.
-Return ONLY valid JSON (no markdown, no extra text).
-
-Decide what the other person (the business) is asking for, and extract details.
-
-Output schema:
-{
-  "asked_for": "client_name" | "phone" | "client_details" | "service" | "date" | "time" | "confirm" | "availability" | "other",
-  "update_state": {
-    "client_name": string|null,
-    "service": string|null,
-    "date": string|null,
-    "time": string|null,
-    "phone": string|null,
-    "business_offered_times": string|null
-  },
-  "confidence": number
-}
-
-Rules:
-- If the business asks \"name\" / \"who is it for\" => asked_for=client_name.
-- If the business asks for BOTH name and phone/number/contact => asked_for=client_details.
-- If the business offers times (e.g. \"we have 2pm or 3pm\") => asked_for=availability and put it in business_offered_times.
-- If unclear => asked_for=other.
+Outbound booking call:  /voice/outbound → /voice/booking-respond (loop) → hang up
+Inbound call:           /voice/incoming → /voice/inbound-respond (loop)
+Call progress:          /voice/status-callback
 """
+import asyncio
+import hashlib
+import json
+import logging
+import re
+from pathlib import Path
 
-    try:
-        user_ctx = await build_user_context(user_id=state.get("user_id", "default"))
-        context = {
-            "known_state": {
-                "client_name": state.get("client_name") or user_ctx.get("name") or "",
-                "service": state.get("service") or "",
-                "date": state.get("date") or "",
-                "time": state.get("time") or state.get("preferred_time") or user_ctx.get("preferred_time") or "",
-                "phone": state.get("phone") or user_ctx.get("phone") or "",
-            },
-            "last_business_utterance": business_utterance,
-        }
-        resp = await client.chat.completions.create(
-            model="gpt-4o-mini",
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": json.dumps(context)},
-            ],
-            max_tokens=200,
-            temperature=0.0,
-        )
-        raw = (resp.choices[0].message.content or "").strip()
-        data = json.loads(raw)
-        if not isinstance(data, dict):
-            raise ValueError("Extractor did not return a JSON object")
-        return data
-    except Exception as exc:
-        logger.error(f"[{call_sid}] Extractor error: {exc}")
-        return {"asked_for": "other", "update_state": {}, "confidence": 0.0}
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi.responses import FileResponse, Response
+from twilio.request_validator import RequestValidator
+from twilio.twiml.voice_response import Gather, VoiceResponse
 
+from app.agents.memory import build_user_context, find_user_by_phone
+from app.agents.prompts import BOOKING_EXTRACTOR_PROMPT, INBOUND_PROMPT
+from app.core.config import settings
+from app.core.public_url import get_public_url
+from app.services import voice_calls
+from app.services.auth_service import get_current_user
+from app.services.llm_service import LLMError, complete_chat, complete_json
+from app.services.task_runner import finish_call
+from app.tools.calendar_tool import add_to_calendar
+from app.tools.timeparse import find_offered_time, parse_date
 
-def _safe_business_response(signal: dict[str, Any], state: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    """
-    Deterministic, non-hallucinating responses for common booking questions.
-    Keeps the conversation stable even with weird inputs.
-    """
-    asked_for = (signal or {}).get("asked_for") or "other"
-    upd = (signal or {}).get("update_state") or {}
-    state = _merge_state(state, upd)
-    patch: dict[str, Any] = {}
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/voice", tags=["voice"])
 
-    client_name = state.get("client_name") or ""
-    service = state.get("service") or ""
-    date = state.get("date") or ""
-    time_pref = state.get("time") or state.get("preferred_time") or ""
-    phone = state.get("phone") or ""
-    booked_time = state.get("booked_time") or ""
-
-    if asked_for == "client_name":
-        if client_name and not _is_placeholder_name(client_name):
-            return f"It is for {client_name}.", patch
-        # Never invent.
-        return "Sure — what name should I book it under?", patch
-
-    if asked_for == "service":
-        if service:
-            return f"It is for a {service} appointment.", patch
-        return "It is for a standard haircut appointment.", patch
-
-    if asked_for in ("date", "time"):
-        if date and time_pref:
-            return f"For {date}, preferably in the {time_pref}. Do you have availability then?", patch
-        if date:
-            return f"For {date}. What times do you have available?", patch
-        return "For tomorrow afternoon if possible. What times do you have available?", patch
-
-    if asked_for == "availability":
-        offered = state.get("business_offered_times") or upd.get("business_offered_times") or ""
-        # Simple rule: pick the first offered slot (if we can see one) and remember it.
-        if offered:
-            m = re.search(r"\\b(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)\\b", offered, re.IGNORECASE)
-            if m:
-                t = f"{m.group(1)}{(':' + m.group(2)) if m.group(2) else ''}{m.group(3).lower()}"
-                patch["booked_time"] = t
-                patch["time"] = t
-                return f"Great — {t} works. Please book it for {client_name or 'my client'}.", patch
-            return f"Great — the first one works. Please book it for {client_name or 'my client'}.", patch
-        return "Great — what is your earliest available time?", patch
-
-    if asked_for == "phone":
-        # Prefer explicit phone in memory/state; otherwise avoid making one up.
-        if phone:
-            return f"Yes — the phone number is {phone}.", patch
-        return "I can provide the phone number shortly. Could we finalize the time first?", patch
-
-    if asked_for == "client_details":
-        has_name = client_name and not _is_placeholder_name(client_name)
-        has_phone = bool(phone)
-        if has_name and has_phone:
-            return f"It is for {client_name}. The phone number is {phone}.", patch
-        if has_name and not has_phone:
-            return f"It is for {client_name}. I can provide the phone number shortly — could we confirm the time first?", patch
-        if (not has_name) and has_phone:
-            return f"The phone number is {phone}. What name should I book it under?", patch
-        return "Sure — what name should I book it under, and what is the best number to put on the booking?", patch
-
-    if asked_for == "confirm":
-        patch["booking_stage"] = "confirmed"
-        return "Yes, that works. Please confirm the appointment details and we are all set.", patch
-
-    # Fallback: keep it short and ask a specific booking question.
-    if booked_time:
-        return "Thanks. Could you please confirm the appointment details?", patch
-    if date and time_pref:
-        return f"Thanks. Do you have availability on {date} in the {time_pref}?", patch
-    return "Thanks. What is your earliest availability for tomorrow afternoon?", patch
+POLLY_VOICE = "Polly.Joanna-Neural"
+MAX_SILENCES = 3
+GOODBYES = ("goodbye", "bye", "hang up", "that's all", "that is all")
+AUDIO_NAME = re.compile(r"^[a-f0-9]{32}\.mp3$")
+TERMINAL_TWILIO = {"completed", "busy", "no-answer", "failed", "canceled"}
 
 
-# ── TwiML helpers ──────────────────────────────────────────────────────────────
+# ── Request verification ──────────────────────────────────────────────────────
 
-def _respond_with_voice(
-    text: str, gather_action: str, call_sid: str, ngrok_url: str = ""
-) -> str:
-    if settings.ELEVENLABS_API_KEY and ngrok_url:
-        audio_url = _generate_elevenlabs_audio(text, call_sid, ngrok_url)
-        if audio_url:
-            return f"""<?xml version="1.0" encoding="UTF-8"?>
-<Response>
-    <Play>{audio_url}</Play>
-    <Gather input="speech"
-            action="{gather_action}"
-            method="POST"
-            speechTimeout="4"
-            speechModel="phone_call"
-            enhanced="true"
-            language="en-US"
-            profanityFilter="false">
-    </Gather>
-    <Redirect method="POST">{gather_action}</Redirect>
-</Response>"""
+async def twilio_form(request: Request) -> dict[str, str]:
+    """Parsed webhook form, after checking it really came from Twilio."""
+    form = {k: str(v) for k, v in (await request.form()).items()}
+    if not settings.VALIDATE_TWILIO_SIGNATURE:
+        return form
+    if not settings.TWILIO_AUTH_TOKEN:
+        raise HTTPException(status_code=503, detail="Voice is not configured")
 
-    safe = (text.replace("&", "and")
-               .replace("<", "")
-               .replace(">", "")
-               .replace('"', ""))
-    return f"""<?xml version="1.0" encoding="UTF-8"?>
-<Response>
-    <Gather input="speech"
-            action="{gather_action}"
-            method="POST"
-            speechTimeout="4"
-            speechModel="phone_call"
-            enhanced="true"
-            language="en-US"
-            profanityFilter="false">
-        <Say voice="Polly.Joanna-Neural" rate="90%">{safe}</Say>
-    </Gather>
-    <Redirect method="POST">{gather_action}</Redirect>
-</Response>"""
+    signature = request.headers.get("X-Twilio-Signature", "")
+    validator = RequestValidator(settings.TWILIO_AUTH_TOKEN)
+    candidates = [str(request.url)]
+    if public := await get_public_url():
+        query = f"?{request.url.query}" if request.url.query else ""
+        candidates.append(f"{public}{request.url.path}{query}")
+    if not any(validator.validate(url, form, signature) for url in candidates):
+        logger.warning("Rejected voice webhook with a bad Twilio signature: %s", request.url.path)
+        raise HTTPException(status_code=403, detail="Invalid Twilio signature")
+    return form
 
 
-def _end_call(text: str) -> str:
-    safe = (text.replace("&", "and")
-               .replace("<", "")
-               .replace(">", "")
-               .replace('"', ""))
-    return f"""<?xml version="1.0" encoding="UTF-8"?>
-<Response>
-    <Say voice="Polly.Joanna-Neural" rate="95%">{safe}</Say>
-    <Hangup/>
-</Response>"""
+# ── Speech helpers ────────────────────────────────────────────────────────────
+
+def _audio_dir() -> Path:
+    path = Path(settings.AUDIO_DIR)
+    path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
-def _generate_elevenlabs_audio(text: str, call_sid: str, ngrok_url: str) -> str | None:
-    try:
-        from elevenlabs.client import ElevenLabs
-        client   = ElevenLabs(api_key=settings.ELEVENLABS_API_KEY)
-        voice_id = settings.ELEVENLABS_VOICE_ID or "cjVigY5qzO86Huf0OWal"
-        audio    = client.text_to_speech.convert(
-            text=text, voice_id=voice_id, model_id="eleven_flash_v2_5"
-        )
-        filename = f"audio_{call_sid}_{abs(hash(text))}.mp3"
-        filepath = f"/tmp/{filename}"
-        with open(filepath, "wb") as f:
-            for chunk in audio:
-                f.write(chunk)
-        return f"{ngrok_url}/voice/audio/{filename}"
-    except Exception as exc:
-        logger.error(f"ElevenLabs error: {exc}")
+async def _elevenlabs_url(text: str, public_url: str) -> str | None:
+    if not (settings.ELEVENLABS_API_KEY and public_url):
         return None
+    name = hashlib.sha256(f"{settings.ELEVENLABS_VOICE_ID}:{text}".encode()).hexdigest()[:32] + ".mp3"
+    path = _audio_dir() / name
+    if not path.exists():
+        def synthesize() -> None:
+            from elevenlabs.client import ElevenLabs
 
-
-# ── Routes ─────────────────────────────────────────────────────────────────────
-
-@router.post("/voice/incoming")
-async def voice_incoming(request: Request):
-    form      = await request.form()
-    call_sid  = form.get("CallSid", "unknown")
-    logger.info(f"Incoming call: {call_sid}")
-    ngrok_url = await get_ngrok_url()
-    greeting  = "Hello, I am Jarvis your personal AI assistant. How can I help you today?"
-    history   = [{"role": "assistant", "content": greeting}]
-    _save_history(call_sid, history)
-    return Response(
-        content=_respond_with_voice(
-            text=greeting,
-            gather_action=f"{ngrok_url}/voice/booking-respond",
-            call_sid=call_sid,
-            ngrok_url=ngrok_url,
-        ),
-        media_type="application/xml",
-    )
-
-
-@router.post("/voice/booking-respond")
-async def voice_booking_respond(
-    request:      Request,
-    SpeechResult: str   = Form(default=""),
-    CallSid:      str   = Form(default="unknown"),
-    Confidence:   float = Form(default=0.0),
-):
-    logger.info(f"[{CallSid}] Heard: '{SpeechResult}' (confidence: {Confidence})")
-    ngrok_url = await get_ngrok_url()
-
-    if not SpeechResult.strip():
-        empty_count = conversations.get(f"{CallSid}_empty", 0) + 1
-        conversations[f"{CallSid}_empty"] = empty_count
-        if empty_count >= 3:
-            conversations.pop(f"{CallSid}_empty", None)
-            return Response(
-                content=_end_call("I could not hear you clearly. Please call back when you are ready. Goodbye!"),
-                media_type="application/xml",
+            audio = ElevenLabs(api_key=settings.ELEVENLABS_API_KEY).text_to_speech.convert(
+                text=text, voice_id=settings.ELEVENLABS_VOICE_ID, model_id="eleven_flash_v2_5",
             )
-        return Response(
-            content=_respond_with_voice(
-                text="I am still here, please go ahead.",
-                gather_action=f"{ngrok_url}/voice/booking-respond",
-                call_sid=CallSid,
-                ngrok_url=ngrok_url,
-            ),
-            media_type="application/xml",
-        )
+            tmp = path.with_suffix(".part")
+            with open(tmp, "wb") as f:
+                for chunk in audio:
+                    f.write(chunk)
+            tmp.rename(path)
 
-    conversations.pop(f"{CallSid}_empty", None)
-    history = _get_history(CallSid)
-    logger.info(f"[{CallSid}] History has {len(history)} previous turns")
-    history.append({"role": "user", "content": SpeechResult})
-
-    # Load and update call slot state (stabilizes responses).
-    state = _get_state(CallSid)
-    uid = request.query_params.get("uid") if hasattr(request, "query_params") else None
-    if uid and not state.get("user_id"):
-        state = _merge_state(state, {"user_id": uid})
-    if not state.get("user_id"):
-        owner = _get_owner(CallSid)
-        if owner:
-            state = _merge_state(state, {"user_id": owner})
-
-    # Hydrate missing/placeholder slots from user memory (prevents loops like "my client").
-    try:
-        from app.agents.memory import build_user_context
-        if state.get("user_id"):
-            user_ctx = await build_user_context(user_id=str(state.get("user_id")))
-            mem_name = (user_ctx.get("name") or "").strip()
-            mem_phone = (user_ctx.get("phone") or "").strip()
-            patch = {}
-            if mem_name and _is_placeholder_name(state.get("client_name", "")):
-                patch["client_name"] = mem_name
-            if mem_phone and not (state.get("phone") or "").strip():
-                patch["phone"] = mem_phone
-            if (user_ctx.get("preferred_time") or "").strip() and not (state.get("preferred_time") or "").strip():
-                patch["preferred_time"] = user_ctx.get("preferred_time")
-            if patch:
-                state = _merge_state(state, patch)
-    except Exception:
-        pass
-
-    # If this is an outbound call, inherit known details from booking_calls.
-    try:
-        from app.tools.calling import booking_calls
-        ctx = booking_calls.get(CallSid, {})
-        if ctx:
-            state = _merge_state(state, {
-                "user_id": state.get("user_id") or ctx.get("user_id"),
-                "client_name": state.get("client_name") or ctx.get("client_name"),
-                "service": state.get("service") or ctx.get("service"),
-                "date": state.get("date") or ctx.get("date"),
-                "time": state.get("time") or ctx.get("time"),
-            })
-    except Exception:
-        pass
-
-    signal = await _extract_booking_signal(
-        business_utterance=SpeechResult,
-        history=history,
-        call_sid=CallSid,
-        state=state,
-    )
-    reply, patch = _safe_business_response(signal, state)
-
-    # Persist state updates.
-    state = _merge_state(state, (signal or {}).get("update_state") or {})
-    state = _merge_state(state, patch)
-    if state.get("user_id"):
-        _set_owner(CallSid, str(state.get("user_id")))
-        _set_meta(CallSid, {"status": "calling"})
-    _save_state(CallSid, state)
-
-    history.append({"role": "assistant", "content": reply})
-    _save_history(CallSid, history)
-
-    end_phrases = ["goodbye", "bye", "hang up", "that's all", "thanks bye", "thank you goodbye"]
-    if any(p in SpeechResult.lower() for p in end_phrases):
-        _set_meta(CallSid, {"status": "completed"})
-        return Response(content=_end_call(reply), media_type="application/xml")
-
-    return Response(
-        content=_respond_with_voice(
-            text=reply,
-            gather_action=f"{ngrok_url}/voice/booking-respond",
-            call_sid=CallSid,
-            ngrok_url=ngrok_url,
-        ),
-        media_type="application/xml",
-    )
-
-
-# ── Status endpoints ───────────────────────────────────────────────────────────
-
-@router.get("/voice/status/{call_sid}")
-async def voice_status(call_sid: str, user: dict = Depends(get_current_user)):
-    from app.tools.calling import booking_calls
-
-    user_id = str(user.get("sub"))
-    ctx = booking_calls.get(call_sid, {})
-    owner = str(ctx.get("user_id") or _get_owner(call_sid) or "")
-    if owner != user_id:
-        return {"call_sid": call_sid, "active": False, "turns": 0, "transcript": []}
-
-    history = _get_history(call_sid)
-    transcript = history if history else ctx.get("transcript", [])
-    meta = _get_meta(call_sid)
-    return {
-        "call_sid":    call_sid,
-        "active":      ctx.get("status") == "calling" if ctx else True,
-        "turns":       len(transcript),
-        "transcript":  transcript,
-        "type":        "outbound",
-        "business":    ctx.get("business_name", "") or meta.get("business_name", ""),
-        "booked_time": ctx.get("booked_time", ""),
-        "status":      ctx.get("status", "unknown") if ctx else meta.get("status", "unknown"),
-    }
-
-
-def _collect_active_voice_calls(user_id: str) -> list[dict]:
-    """
-    Merge outbound booking state, Redis-backed transcripts, and in-memory fallback.
-    Historically only `conversations` was read, but transcripts live in Redis when
-    Redis is enabled — so the dashboard saw zero active calls.
-    """
-    from app.tools.calling import booking_calls
-
-    by_sid: dict[str, dict] = {}
-
-    # Outbound: only current user's calls (from in-process ctx)
-    for sid, ctx in booking_calls.items():
-        if str(ctx.get("user_id") or "") != user_id:
-            continue
-        hist = _get_history(sid)
-        transcript = hist if hist else ctx.get("transcript", [])
-        business = ctx.get("business_name", "")
-        by_sid[sid] = {
-            "call_sid":     sid,
-            "turns":        len(transcript),
-            "last_message": transcript[-1]["content"] if transcript else f"Outbound → {business or 'business'}",
-            "type":         "outbound",
-            "business":     business,
-            "status":       ctx.get("status", "calling"),
-        }
-
-    # Outbound calls may have been initiated in another process (worker).
-    # Use Redis ownership keys to discover them for this user.
-    r = _get_redis_client()
-    if r:
         try:
-            for key in r.scan_iter(match="voice_owner:*"):
-                sid = key.split("voice_owner:", 1)[-1]
-                owner = r.get(key) or ""
-                if owner != user_id:
-                    continue
-                if sid in by_sid:
-                    continue
-                hist = _get_history(sid)
-                meta = _get_meta(sid)
-                # Only show truly active calls here.
-                if (meta.get("status") and meta.get("status") != "calling") and len(hist) > 0:
-                    continue
-                by_sid[sid] = {
-                    "call_sid":     sid,
-                    "turns":        len(hist),
-                    "last_message": hist[-1]["content"] if hist else meta.get("status", "calling"),
-                    "type":         "outbound",
-                    "business":     meta.get("business_name", ""),
-                    "status":       meta.get("status", "calling"),
-                }
-        except Exception:
-            pass
-
-    return list(by_sid.values())
+            await asyncio.to_thread(synthesize)
+        except Exception as exc:
+            logger.error("ElevenLabs failed, falling back to Polly: %s", exc)
+            return None
+    return f"{public_url}/voice/audio/{name}"
 
 
-@router.get("/voice/active")
+async def _say(target, text: str, public_url: str) -> None:
+    if audio := await _elevenlabs_url(text, public_url):
+        target.play(audio)
+    else:
+        target.say(text, voice=POLLY_VOICE)
+
+
+async def _speak_and_listen(text: str, action: str) -> Response:
+    public_url = await get_public_url()
+    twiml = VoiceResponse()
+    gather = Gather(
+        input="speech", action=f"{public_url}{action}", method="POST",
+        speech_timeout="auto", speech_model="phone_call", language="en-US",
+        action_on_empty_result=True,
+    )
+    await _say(gather, text, public_url)
+    twiml.append(gather)
+    return Response(str(twiml), media_type="application/xml")
+
+
+async def _speak_and_hang_up(text: str) -> Response:
+    twiml = VoiceResponse()
+    await _say(twiml, text, await get_public_url())
+    twiml.hangup()
+    return Response(str(twiml), media_type="application/xml")
+
+
+def _spoken_date(value: str) -> str:
+    try:
+        day = parse_date(value)
+    except ValueError:
+        return value or "tomorrow"
+    return day.strftime("%A, %B ") + str(day.day)
+
+
+def _missing_call() -> Response:
+    twiml = VoiceResponse()
+    twiml.say("Sorry, this call has expired. Goodbye.", voice=POLLY_VOICE)
+    twiml.hangup()
+    return Response(str(twiml), media_type="application/xml")
+
+
+# ── Outbound booking calls ────────────────────────────────────────────────────
+
+@router.post("/outbound")
+async def outbound_answered(cid: str, form: dict = Depends(twilio_form)):
+    """Twilio requests this when the business picks up."""
+    call = await voice_calls.get_call(cid)
+    if call is None:
+        return _missing_call()
+
+    who = f"my client {call['client_name']}" if call.get("client_name") else "a client"
+    opening = (
+        f"Hi, this is Jarvis, an AI assistant calling on behalf of {who}. "
+        f"I'd like to book a {call['service']} for {_spoken_date(call['date'])}, "
+        f"ideally in the {call['time']}. Do you have anything available?"
+    )
+    await voice_calls.update_call(cid, status="in-progress", call_sid=form.get("CallSid") or call.get("call_sid"))
+    await voice_calls.append_turn(cid, "assistant", opening)
+    return await _speak_and_listen(opening, f"/voice/booking-respond?cid={cid}")
+
+
+async def _extract_signal(utterance: str, call: dict) -> dict:
+    context = {
+        "we_want": {"service": call.get("service"), "date": call.get("date"), "time": call.get("time")},
+        "recent_transcript": [{"role": t["role"], "content": t["content"]} for t in call.get("transcript", [])[-6:]],
+        "business_just_said": utterance,
+    }
+    try:
+        return await complete_json(BOOKING_EXTRACTOR_PROMPT, json.dumps(context), max_tokens=200, temperature=0)
+    except LLMError as exc:
+        logger.error("Booking extractor failed: %s", exc)
+        return {"asked_for": "other", "update_state": {}}
+
+
+def booking_reply(signal: dict, call: dict, utterance: str, phone: str = "") -> tuple[str, dict, str | None]:
+    """Deterministic reply to the business, so the agent never invents details.
+
+    Returns (what to say, fields to save on the call, final status if the call should end).
+    """
+    asked = signal.get("asked_for") or "other"
+    updates = {k: v for k, v in (signal.get("update_state") or {}).items() if v}
+    name = call.get("client_name") or ""
+    booked = call.get("booked_time")
+    date_text = _spoken_date(call.get("date", ""))
+    patch: dict = {}
+    goodbye = "Perfect, thank you so much. Have a great day — goodbye!"
+
+    if asked == "client_name":
+        return (f"It's for {name}." if name else "Please put it under Jarvis — my client will confirm on arrival."), patch, None
+    if asked == "phone":
+        return (f"The number is {phone}." if phone else "You can reach us at the number I'm calling from."), patch, None
+    if asked == "client_details":
+        parts = [f"It's for {name}." if name else "Please put it under Jarvis.",
+                 f"The number is {phone}." if phone else "You can reach us at the number I'm calling from."]
+        return " ".join(parts), patch, None
+    if asked == "service":
+        return f"It's for a {call.get('service') or 'standard appointment'}.", patch, None
+    if asked in ("date", "time"):
+        return f"{date_text}, ideally in the {call.get('time') or 'afternoon'}.", patch, None
+
+    if asked == "availability":
+        offered = find_offered_time(updates.get("business_offered_times") or "") or find_offered_time(utterance)
+        if offered:
+            patch["booked_time"] = offered
+            who = f" for {name}" if name else ""
+            return f"{offered} works perfectly. Please book that{who}.", patch, None
+        return "That sounds good — what time would that be?", patch, None
+
+    if asked == "confirm":
+        if booked:
+            return goodbye, patch, "booked"
+        if offered := find_offered_time(utterance):
+            patch["booked_time"] = offered
+            return goodbye, patch, "booked"
+        return "Great — what time is that booked for?", patch, None
+
+    if asked == "unavailable":
+        return "No problem, thanks for checking. Have a good day — goodbye!", patch, "unavailable"
+
+    if booked:
+        return f"Just to confirm — that's {booked} on {date_text}?", patch, None
+    return f"Do you have anything on {date_text} in the {call.get('time') or 'afternoon'}?", patch, None
+
+
+async def _record_booking(call: dict) -> None:
+    """After a confirmed booking: add it to the calendar and update the task."""
+    calendar = await add_to_calendar({
+        "user_id": call.get("user_id"),
+        "business_name": call.get("business_name"),
+        "service": call.get("service"),
+        "date": call.get("date"),
+        "booked_time": call.get("booked_time"),
+    })
+    await finish_call(
+        call.get("task_id"),
+        message=f"Booked with {call.get('business_name')} at {call.get('booked_time')}",
+        booked_time=call.get("booked_time"),
+        calendar_output=calendar,
+    )
+
+
+@router.post("/booking-respond")
+async def booking_respond(cid: str, background: BackgroundTasks, form: dict = Depends(twilio_form)):
+    call = await voice_calls.get_call(cid)
+    if call is None:
+        return _missing_call()
+    action = f"/voice/booking-respond?cid={cid}"
+    heard = (form.get("SpeechResult") or "").strip()
+
+    if not heard:
+        silences = call.get("silences", 0) + 1
+        await voice_calls.update_call(cid, silences=silences)
+        if silences >= MAX_SILENCES:
+            await voice_calls.update_call(cid, status="no-answer")
+            background.add_task(finish_call, call.get("task_id"), message="Nobody answered on the call")
+            return await _speak_and_hang_up("I'm having trouble hearing you, so I'll call back later. Goodbye!")
+        return await _speak_and_listen("Sorry, I didn't catch that — could you say it again?", action)
+
+    call = await voice_calls.append_turn(cid, "user", heard)
+    signal = await _extract_signal(heard, call)
+    context = await build_user_context(call.get("user_id"))
+    reply, patch, final_status = booking_reply(signal, call, heard, phone=context.get("phone", ""))
+
+    if not final_status and len(call["transcript"]) >= settings.MAX_CALL_TURNS * 2:
+        reply, final_status = "Thanks for your time — I'll follow up later. Goodbye!", "ended"
+
+    call = await voice_calls.update_call(cid, silences=0, **patch)
+    await voice_calls.append_turn(cid, "assistant", reply)
+
+    if final_status:
+        await voice_calls.update_call(cid, status=final_status)
+        if final_status == "booked":
+            background.add_task(_record_booking, call)
+        else:
+            message = (f"{call.get('business_name')} had no availability" if final_status == "unavailable"
+                       else "The call ended without a booking")
+            background.add_task(finish_call, call.get("task_id"), message=message)
+        return await _speak_and_hang_up(reply)
+    return await _speak_and_listen(reply, action)
+
+
+@router.post("/status-callback")
+async def status_callback(cid: str, form: dict = Depends(twilio_form)):
+    call = await voice_calls.get_call(cid)
+    status = form.get("CallStatus", "")
+    if call is None or not status:
+        return Response(status_code=204)
+    if call.get("status") in voice_calls.ACTIVE_STATUSES:
+        if status in TERMINAL_TWILIO:
+            final = "ended" if status == "completed" else status
+            await voice_calls.update_call(cid, status=final)
+            await finish_call(call.get("task_id"), message=f"Call {final.replace('-', ' ')} — nothing was booked")
+        else:
+            await voice_calls.update_call(cid, status=status)
+    return Response(status_code=204)
+
+
+# ── Inbound calls ─────────────────────────────────────────────────────────────
+
+@router.post("/incoming")
+async def incoming(form: dict = Depends(twilio_form)):
+    user_id = await find_user_by_phone(form.get("From", ""))
+    context = await build_user_context(user_id)
+    call = await voice_calls.create_call(
+        user_id=user_id, direction="inbound", status="in-progress",
+        call_sid=form.get("CallSid"), business_name=form.get("From", "Caller"),
+    )
+    greeting = (f"Hi {context['name']}, it's Jarvis. How can I help?" if user_id and context.get("name")
+                else "Hello, this is Jarvis, a personal AI assistant. How can I help you today?")
+    await voice_calls.append_turn(call["call_id"], "assistant", greeting)
+    return await _speak_and_listen(greeting, f"/voice/inbound-respond?cid={call['call_id']}")
+
+
+@router.post("/inbound-respond")
+async def inbound_respond(cid: str, form: dict = Depends(twilio_form)):
+    call = await voice_calls.get_call(cid)
+    if call is None:
+        return _missing_call()
+    action = f"/voice/inbound-respond?cid={cid}"
+    heard = (form.get("SpeechResult") or "").strip()
+
+    if not heard:
+        silences = call.get("silences", 0) + 1
+        await voice_calls.update_call(cid, silences=silences)
+        if silences >= MAX_SILENCES:
+            await voice_calls.update_call(cid, status="ended")
+            return await _speak_and_hang_up("I can't hear you, so I'll let you go. Goodbye!")
+        return await _speak_and_listen("I'm still here — go ahead.", action)
+
+    call = await voice_calls.append_turn(cid, "user", heard)
+    if any(word in heard.lower() for word in GOODBYES):
+        await voice_calls.update_call(cid, status="ended")
+        await voice_calls.append_turn(cid, "assistant", "Talk soon. Goodbye!")
+        return await _speak_and_hang_up("Talk soon. Goodbye!")
+
+    context = await build_user_context(call.get("user_id"))
+    about = (f"The caller is {context['name']}, who lives in {context['location']}."
+             if call.get("user_id") and context.get("name") else "The caller is not a known user.")
+    messages = [{"role": "system", "content": INBOUND_PROMPT.format(about_user=about)}]
+    messages += [{"role": t["role"], "content": t["content"]} for t in call["transcript"][-12:]]
+    try:
+        reply = (await complete_chat(messages)).replace("*", "").replace("#", "")
+    except LLMError:
+        reply = "Sorry, I'm having a little trouble right now. Could you try again in a moment?"
+
+    await voice_calls.update_call(cid, silences=0)
+    await voice_calls.append_turn(cid, "assistant", reply)
+    return await _speak_and_listen(reply, action)
+
+
+# ── Audio + dashboard ─────────────────────────────────────────────────────────
+
+@router.get("/audio/{filename}")
+async def audio(filename: str):
+    path = _audio_dir() / filename
+    if not AUDIO_NAME.match(filename) or not path.is_file():
+        raise HTTPException(status_code=404, detail="Audio not found")
+    return FileResponse(path, media_type="audio/mpeg")
+
+
+@router.get("/calls")
+async def list_calls(user: dict = Depends(get_current_user)):
+    return {"calls": [voice_calls.summarize(c) for c in await voice_calls.list_calls(user["sub"])]}
+
+
+@router.get("/active")
 async def active_calls(user: dict = Depends(get_current_user)):
-    return {"active_calls": _collect_active_voice_calls(str(user.get("sub")))}
+    calls = await voice_calls.list_calls(user["sub"], active_only=True)
+    return {"active_calls": [voice_calls.summarize(c) for c in calls]}
+
+
+@router.get("/calls/{call_id}")
+async def get_call(call_id: str, user: dict = Depends(get_current_user)):
+    call = await voice_calls.get_call(call_id)
+    if call is None or call.get("user_id") != user["sub"]:
+        raise HTTPException(status_code=404, detail="Call not found")
+    return {**voice_calls.summarize(call), "transcript": call.get("transcript", [])}
