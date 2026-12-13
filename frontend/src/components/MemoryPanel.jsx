@@ -1,6 +1,7 @@
 import { Check, Pencil, Plus, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { deleteMemory, errorMessage, fetchMemory, saveMemory } from '../api'
+import AccountData from './AccountData'
 import BriefingSettings from './BriefingSettings'
 import RegularsList from './RegularsList'
 import { Spinner } from './StatusBadge'
@@ -137,6 +138,7 @@ export default function MemoryPanel() {
 
       <RegularsList />
       <BriefingSettings phoneVersion={prefs.phone || ''} />
+      <AccountData />
     </div>
   )
 }

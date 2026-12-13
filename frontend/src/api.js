@@ -37,6 +37,8 @@ const data = (promise) => promise.then((res) => res.data)
 export const register = (name, email, password) => data(api.post('/auth/register', { name, email, password }))
 export const login = (email, password) => data(api.post('/auth/login', { email, password }))
 export const fetchMe = () => data(api.get('/auth/me'))
+export const exportData = () => data(api.get('/auth/me/export'))
+export const deleteAccount = (confirmEmail) => data(api.delete('/auth/me', { data: { confirm_email: confirmEmail } }))
 
 export const checkHealth = () => data(api.get('/health'))
 export const fetchIntegrations = () => data(api.get('/integrations'))

@@ -2,13 +2,12 @@ import html
 import json
 import logging
 import secrets
-import uuid
 from datetime import timedelta
 from urllib.parse import urlencode, urlparse
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,6 +16,7 @@ from app.core import ratelimit
 from app.core.config import settings
 from app.database import get_db
 from app.models import User
+from app.services import account
 from app.services.auth_service import (
     LEGACY_GOOGLE_PASSWORD,
     create_token,
@@ -103,15 +103,39 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
     return _session(user)
 
 
-@router.get("/me")
-async def me(claims: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    try:
-        user = await db.get(User, uuid.UUID(claims["sub"]))
-    except ValueError:
-        user = None
+async def _account(claims: dict, db: AsyncSession) -> User:
+    user = await account.get_user(claims, db)
     if not user:
         raise HTTPException(status_code=401, detail="Account no longer exists")
-    return user.public()
+    return user
+
+
+@router.get("/me")
+async def me(claims: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    return (await _account(claims, db)).public()
+
+
+@router.get("/me/export")
+async def export_me(claims: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """Everything Jarvis keeps about you, as one JSON download."""
+    data = await account.export_data(await _account(claims, db), db)
+    return JSONResponse(data, headers={"Content-Disposition": 'attachment; filename="jarvis-data.json"'})
+
+
+class DeleteAccountRequest(BaseModel):
+    confirm_email: str
+
+
+@router.delete("/me")
+async def delete_me(
+    body: DeleteAccountRequest,
+    claims: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    user = await _account(claims, db)
+    if body.confirm_email.strip().lower() != user.email.lower():
+        raise HTTPException(status_code=400, detail="Type your account email to confirm")
+    return {"deleted": await account.delete_account(user, db)}
 
 
 # ── Google OAuth ──────────────────────────────────────────────────────────────

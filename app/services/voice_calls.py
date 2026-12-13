@@ -112,6 +112,20 @@ async def list_calls(user_id: str, active_only: bool = False) -> list[dict[str, 
     return sorted(calls, key=lambda c: c.get("created_at", ""), reverse=True)
 
 
+async def delete_user_calls(user_id: str) -> int:
+    """Remove every call record (and transcript) that belongs to the user."""
+    calls = await list_calls(user_id)
+    redis = await get_redis()
+    if redis is None:
+        for call in calls:
+            _memory.pop(call["call_id"], None)
+    else:
+        if calls:
+            await redis.delete(*[_key(c["call_id"]) for c in calls])
+        await redis.delete(_user_key(user_id))
+    return len(calls)
+
+
 def status_of(call: dict[str, Any]) -> str | None:
     """The call's status, treating an inbound call that went quiet as ended.
 
