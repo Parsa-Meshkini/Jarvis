@@ -21,6 +21,9 @@ const STYLES = {
   cancelled:     ['text-ink-300', 'bg-ink-400', 'cancelled'],
   canceled:      ['text-ink-300', 'bg-ink-400', 'cancelled'],
   failed_call:   ['text-bad', 'bg-bad', 'call failed'],
+  screened:      ['text-ok', 'bg-ok', 'message taken'],
+  blocked:       ['text-ink-400', 'bg-ink-500', 'blocked'],
+  forwarded:     ['text-ok', 'bg-ok', 'put through'],
 }
 
 const LIVE = new Set(['planning', 'executing', 'calling', 'ringing', 'in-progress', 'queued', 'awaiting_approval'])
