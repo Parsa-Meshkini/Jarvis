@@ -183,7 +183,7 @@ async def add_to_calendar(params: dict) -> dict:
     body = {
         "summary": title,
         "location": params.get("address") or None,
-        "description": "Booked by Jarvis",
+        "description": event_description(None),
         "start": {"dateTime": start.isoformat(), "timeZone": settings.TIMEZONE},
         "end":   {"dateTime": end.isoformat(),   "timeZone": settings.TIMEZONE},
         # Free reminders from Google: a pop-up an hour before and an email the day before.
@@ -234,6 +234,27 @@ async def move_event(user_id: str | None, event_id: str, date: str, time: str, m
         return {"status": "error", "message": f"Could not move the event: {exc}"}
     return {"status": "moved", "start": start.isoformat(), "link": updated.get("htmlLink"),
             "message": f"Moved to {start:%a %b %d at %H:%M}"}
+
+
+def event_description(notes: str | None) -> str:
+    return f"Booked by Jarvis\nNote: {notes}" if notes else "Booked by Jarvis"
+
+
+async def set_event_notes(user_id: str | None, event_id: str, notes: str | None) -> dict:
+    """Put the user's note on the event Jarvis added for a booking."""
+    calendar = await _calendar(user_id)
+    if calendar is None:
+        return {"status": "skipped", "message": "No calendar connected"}
+    service, calendar_id, _ = calendar
+    body = {"description": event_description(notes)}
+    try:
+        await asyncio.to_thread(
+            lambda: service.events().patch(calendarId=calendar_id, eventId=event_id, body=body).execute()
+        )
+    except Exception as exc:
+        logger.error("Calendar note update failed: %s", exc)
+        return {"status": "error", "message": f"Could not update the event: {exc}"}
+    return {"status": "updated", "message": "Note added to your calendar"}
 
 
 async def delete_event(user_id: str | None, event_id: str) -> dict:
