@@ -96,6 +96,9 @@ class Settings(BaseSettings):
     # OpenAI call and can lead to phone calls.
     LOGIN_RATE_LIMIT:    int = 10
     LOGIN_RATE_WINDOW:   int = 15 * 60
+    # Per email from any IP, since the client IP comes from X-Forwarded-For and
+    # can be faked. Higher, so a stranger can't easily lock someone out.
+    LOGIN_ACCOUNT_RATE_LIMIT: int = 50
     REGISTER_RATE_LIMIT: int = 5
     REGISTER_RATE_WINDOW: int = 60 * 60
     COMMAND_RATE_LIMIT:  int = 30
