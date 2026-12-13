@@ -159,6 +159,8 @@ class User(Base):
     password:   Mapped[str | None] = mapped_column(String(255), nullable=True)
     google_refresh_token: Mapped[str | None] = mapped_column(Text, nullable=True)
     voice_id:   Mapped[str | None] = mapped_column(String(64), nullable=True)  # Jarvis's voice on calls
+    # Secret in the private calendar-feed URL; NULL until the user asks for the feed.
+    calendar_feed_token: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
     created_at: Mapped[datetime]   = mapped_column(DateTime, default=utcnow)
 
     def public(self) -> dict[str, Any]:

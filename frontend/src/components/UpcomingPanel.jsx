@@ -1,6 +1,7 @@
 import { CalendarDays, MapPin, Repeat, UtensilsCrossed, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { cancelBooking, errorMessage, fetchBookings, rescheduleBooking } from '../api'
+import CalendarFeed from './CalendarFeed'
 import { Spinner } from './StatusBadge'
 
 function dayLabel(iso) {
@@ -104,12 +105,15 @@ export default function UpcomingPanel({ onTaskStarted }) {
   if (error) return <p className="text-sm text-bad">{error}</p>
   if (!items.length) {
     return (
-      <div className="card flex flex-col items-center gap-2 px-6 py-14 text-center">
-        <CalendarDays className="text-ink-500" />
-        <p className="font-medium text-ink-200">Nothing booked yet</p>
-        <p className="max-w-sm text-sm text-ink-400">
-          Appointments and reservations Jarvis books show up here, with a reminder in your calendar the hour before.
-        </p>
+      <div className="space-y-6">
+        <div className="card flex flex-col items-center gap-2 px-6 py-14 text-center">
+          <CalendarDays className="text-ink-500" />
+          <p className="font-medium text-ink-200">Nothing booked yet</p>
+          <p className="max-w-sm text-sm text-ink-400">
+            Appointments and reservations Jarvis books show up here, with a reminder in your calendar the hour before.
+          </p>
+        </div>
+        <CalendarFeed />
       </div>
     )
   }
@@ -125,6 +129,7 @@ export default function UpcomingPanel({ onTaskStarted }) {
           </ul>
         </section>
       ))}
+      <CalendarFeed />
     </div>
   )
 }

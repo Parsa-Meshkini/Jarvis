@@ -2,7 +2,7 @@ import logging
 import re
 import uuid
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,10 +11,11 @@ from sqlalchemy.orm import selectinload
 from app.agents.memory import delete_preference, get_all_preferences, save_preference
 from app.core import ratelimit
 from app.core.config import settings
+from app.core.public_url import get_public_url
 from app.database import get_db
-from app.models import Task, TaskStatus
+from app.models import Task, TaskStatus, User
 from app.services.auth_service import get_current_user
-from app.services import bookings, briefing, screening, voices
+from app.services import bookings, briefing, calendar_feed, screening, voices
 from app.services.task_runner import approve_task, decline_task, run_task
 
 logger = logging.getLogger(__name__)
@@ -198,6 +199,41 @@ async def reschedule_booking(booking_id: str, body: RescheduleRequest, request: 
                              db: AsyncSession = Depends(get_db), user: dict = Depends(get_current_user)):
     return await _booking_task(request, background, db, user, booking_id, "reschedule_booking", "Move",
                                {"date": body.date, "time": body.time})
+
+
+async def _feed_url(token: str) -> str:
+    return f"{(await get_public_url()).rstrip('/')}/calendar/{token}.ics"
+
+
+@router.get("/bookings/calendar-feed", tags=["bookings"])
+async def calendar_feed_link(db: AsyncSession = Depends(get_db), user: dict = Depends(get_current_user)):
+    """The private link calendar apps subscribe to. Made on first request."""
+    account = await db.get(User, uuid.UUID(user["sub"]))
+    if not account.calendar_feed_token:
+        account.calendar_feed_token = calendar_feed.new_token()
+        await db.commit()
+    return {"url": await _feed_url(account.calendar_feed_token)}
+
+
+@router.post("/bookings/calendar-feed/reset", tags=["bookings"])
+async def reset_calendar_feed(db: AsyncSession = Depends(get_db), user: dict = Depends(get_current_user)):
+    """New secret link; calendars subscribed to the old one stop updating."""
+    account = await db.get(User, uuid.UUID(user["sub"]))
+    account.calendar_feed_token = calendar_feed.new_token()
+    await db.commit()
+    return {"url": await _feed_url(account.calendar_feed_token)}
+
+
+@router.get("/calendar/{token}.ics", tags=["bookings"], include_in_schema=False)
+async def calendar_feed_ics(token: str):
+    account = await calendar_feed.user_for_token(token)
+    if account is None:
+        raise HTTPException(status_code=404, detail="Calendar not found")
+    return Response(
+        await calendar_feed.render(str(account.id)),
+        media_type="text/calendar; charset=utf-8",
+        headers={"Cache-Control": "private, max-age=300", "Content-Disposition": 'inline; filename="jarvis.ics"'},
+    )
 
 
 @router.get("/regulars", tags=["bookings"])
