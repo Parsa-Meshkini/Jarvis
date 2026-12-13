@@ -93,6 +93,10 @@ class Settings(BaseSettings):
     SECRET_KEY: str = ""
     TOKEN_EXPIRE_DAYS: int = 30
 
+    # A task still queued/planning/running after this long was dropped by a restart;
+    # the worker marks it failed so the dashboard stops spinning.
+    STALE_TASK_MINUTES: int = 15
+
     # Rate limits (requests per window; 0 turns a limit off). Login is counted per
     # IP and email, sign-up per IP, commands per account since each one costs an
     # OpenAI call and can lead to phone calls.
