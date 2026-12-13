@@ -282,6 +282,10 @@ async def preview(tool: str, params: dict) -> dict:
         "alternatives": names[: settings.MAX_CALL_ATTEMPTS - 1],
         "regular": regular,
         "message": message,
+        # Booking and moving calls have a day and time the user can change before approving.
+        "editable": call["purpose"] in ("book", "reschedule"),
+        "date": call.get("date"),
+        "time": call.get("time"),
     }
 
 

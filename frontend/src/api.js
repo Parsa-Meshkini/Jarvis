@@ -52,7 +52,7 @@ export const fetchMemory = () => data(api.get('/memory'))
 export const saveMemory = (key, value) => data(api.post('/memory', { key, value }))
 export const deleteMemory = (key) => data(api.delete(`/memory/${encodeURIComponent(key)}`))
 
-export const approveTask = (taskId) => data(api.post(`/tasks/${taskId}/approve`))
+export const approveTask = (taskId, changes) => data(api.post(`/tasks/${taskId}/approve`, changes))
 export const declineTask = (taskId) => data(api.post(`/tasks/${taskId}/decline`))
 
 export const bookQuote = (taskId, index, date, time) =>
