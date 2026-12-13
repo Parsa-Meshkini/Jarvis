@@ -194,13 +194,19 @@ async def preview(tool: str, params: dict) -> dict:
     if not to_number:
         return {"status": "skipped", "business": call["business_name"], "message": reason}
     names = [a.get("name") for a in call.get("alternatives", []) if a.get("name")]
+    # The executor passes the user's regular when it is the place being called.
+    regular = call["purpose"] == "book" and (params.get("regular") or {}).get("business_name") == call["business_name"]
+    message = describe(call)
+    if regular:
+        message = message.replace(f"Call {call['business_name']}", f"Call your regular, {call['business_name']},", 1)
     return {
         "status": "awaiting_approval",
         "business": call["business_name"],
         "address": call.get("address"),
         "dialing": reason,
         "alternatives": names[: settings.MAX_CALL_ATTEMPTS - 1],
-        "message": describe(call),
+        "regular": regular,
+        "message": message,
     }
 
 
