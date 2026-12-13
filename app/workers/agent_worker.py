@@ -1,9 +1,11 @@
 """ARQ worker: `arq app.workers.agent_worker.WorkerSettings`."""
+from arq import cron
 from arq.connections import RedisSettings
 
 from app.core.config import settings
 from app.core.logging import setup_logging
 from app.database import init_db
+from app.services.bookings import schedule_repeats
 from app.services.task_runner import run_task
 
 setup_logging()
@@ -14,12 +16,21 @@ async def run_agent_task(ctx: dict, task_id: str, *_legacy_args) -> str:
     return await run_task(task_id)
 
 
+async def repeat_bookings(ctx: dict) -> int:
+    """Daily: prepare the next booking of each repeating series (it waits for the user's approval)."""
+    task_ids = await schedule_repeats()
+    for task_id in task_ids:
+        await run_task(task_id)
+    return len(task_ids)
+
+
 async def startup(ctx: dict) -> None:
     await init_db()
 
 
 class WorkerSettings:
     functions = [run_agent_task]
+    cron_jobs = [cron(repeat_bookings, hour={14}, minute={0}, run_at_startup=True)]  # 14:00 UTC ≈ 9am Toronto
     on_startup = startup
     redis_settings = RedisSettings.from_dsn(settings.REDIS_URL)
     max_jobs = 10

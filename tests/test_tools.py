@@ -166,6 +166,7 @@ async def test_call_needs_public_url(twilio, monkeypatch):
 
 async def test_calendar_add_waits_for_a_real_call(twilio, monkeypatch):
     monkeypatch.setattr(settings, "TEST_BUSINESS_PHONE", "+15559998888")
+    monkeypatch.setattr(settings, "REQUIRE_CALL_APPROVAL", False)
     plan = {"steps": [
         {"tool": "search_places", "params": {"query": "barber"}},
         {"tool": "call_business", "params": {"service": "haircut"}},
@@ -185,6 +186,7 @@ async def test_nothing_to_add_when_call_was_skipped(twilio):
     ]}
     result = await execute_plan(plan, user_id=None)
     assert [r["status"] for r in result["results"]] == ["skipped", "skipped"]
+    assert "ALLOW_REAL_BUSINESS_CALLS" in result["results"][0]["output"]["message"]
     assert result["status"] == "failed"
 
 
@@ -198,3 +200,25 @@ async def test_tool_exceptions_become_failed_steps(monkeypatch):
     assert result["results"][0]["status"] == "failed"
     assert result["results"][0]["output"]["message"] == "maps exploded"
     assert result["status"] == "partial"
+
+
+async def test_real_calls_pause_for_approval(twilio, monkeypatch):
+    monkeypatch.setattr(settings, "TEST_BUSINESS_PHONE", "+15559998888")
+    plan = {"steps": [
+        {"tool": "search_places", "params": {"query": "barber"}},
+        {"tool": "call_business", "params": {"service": "haircut", "date": "2026-12-15", "time": "afternoon"}},
+        {"tool": "add_to_calendar", "params": {}},
+    ]}
+    paused = await execute_plan(plan, user_id=None)
+    assert paused["status"] == "awaiting_approval" and paused["paused_at"] == 1
+    assert len(paused["results"]) == 2 and twilio.placed == []
+    assert paused["results"][1]["output"]["message"] == "Call Sample Barber Co. to book a haircut on Tue Dec 15, afternoon"
+
+    resumed = await execute_plan(plan, user_id=None, start_at=1, facts=paused["facts"], approved=True)
+    assert [r["status"] for r in resumed["results"]] == ["completed", "deferred"]
+    assert twilio.placed[0]["to"] == "+15559998888"
+
+
+async def test_restaurant_reservation_is_a_reservation(monkeypatch):
+    result = await calling.call_business({"business_name": "Pai", "party_size": "4", "date": "2026-12-15", "time": "7pm"})
+    assert result["simulated"] and "reserve a table for 4 on Tue Dec 15, 7pm" in result["message"]

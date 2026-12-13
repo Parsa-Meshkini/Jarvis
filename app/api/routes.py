@@ -13,7 +13,8 @@ from app.core.config import settings
 from app.database import get_db
 from app.models import Task, TaskStatus
 from app.services.auth_service import get_current_user
-from app.services.task_runner import run_task
+from app.services import bookings
+from app.services.task_runner import approve_task, decline_task, run_task
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -43,20 +44,20 @@ async def command(
     task = Task(user_id=user["sub"], user_request=body.user_input, status=TaskStatus.QUEUED.value)
     db.add(task)
     await db.commit()
-    task_id = str(task.id)
+    await _queue(request, background, str(task.id))
+    return {"task_id": str(task.id), "status": TaskStatus.QUEUED.value, "request": body.user_input}
 
+
+async def _queue(request: Request, background: BackgroundTasks, task_id: str) -> None:
+    """Run a task on the worker, or in this process when the queue is unavailable."""
     arq = getattr(request.app.state, "arq", None)
-    queued = False
     if arq is not None:
         try:
             await arq.enqueue_job("run_agent_task", task_id)
-            queued = True
+            return
         except Exception as exc:
             logger.warning("Could not enqueue task (%s) — running it in-process", exc)
-    if not queued:
-        background.add_task(run_task, task_id)
-
-    return {"task_id": task_id, "status": TaskStatus.QUEUED.value, "request": body.user_input}
+    background.add_task(run_task, task_id)
 
 
 async def _owned_task(task_id: uuid.UUID, user_id: str, db: AsyncSession) -> Task:
@@ -94,6 +95,67 @@ async def get_task(task_id: uuid.UUID, db: AsyncSession = Depends(get_db), user:
 async def delete_task(task_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: dict = Depends(get_current_user)):
     await db.delete(await _owned_task(task_id, user["sub"], db))
     await db.commit()
+
+
+@router.post("/tasks/{task_id}/approve", status_code=202, tags=["tasks"])
+async def approve(task_id: uuid.UUID, background: BackgroundTasks,
+                  db: AsyncSession = Depends(get_db), user: dict = Depends(get_current_user)):
+    """Let Jarvis place the call the task is waiting on."""
+    task = await _owned_task(task_id, user["sub"], db)
+    if task.status != TaskStatus.AWAITING_APPROVAL.value:
+        raise HTTPException(status_code=409, detail="This task isn't waiting for approval")
+    background.add_task(approve_task, str(task_id))
+    return {"task_id": str(task_id), "status": "approved"}
+
+
+@router.post("/tasks/{task_id}/decline", tags=["tasks"])
+async def decline(task_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: dict = Depends(get_current_user)):
+    task = await _owned_task(task_id, user["sub"], db)
+    if task.status != TaskStatus.AWAITING_APPROVAL.value:
+        raise HTTPException(status_code=409, detail="This task isn't waiting for approval")
+    await decline_task(str(task_id))
+    return {"task_id": str(task_id), "status": "declined"}
+
+
+# ── Bookings ──────────────────────────────────────────────────────────────────
+
+class RescheduleRequest(BaseModel):
+    date: str = Field(min_length=1, max_length=40)
+    time: str = Field(min_length=1, max_length=40)
+
+
+@router.get("/bookings", tags=["bookings"])
+async def list_bookings(include_past: bool = False, user: dict = Depends(get_current_user)):
+    return [b.to_dict() for b in await bookings.list_bookings(user["sub"], include_past)]
+
+
+async def _booking_task(request, background, db, user, booking_id, tool, label, params) -> dict:
+    booking = await bookings.get_booking(user["sub"], booking_id)
+    if booking is None or booking.status != "confirmed":
+        raise HTTPException(status_code=404, detail="Booking not found")
+    task = Task(
+        user_id=user["sub"], status=TaskStatus.QUEUED.value,
+        user_request=f"{label} my {booking.service} at {booking.business_name}",
+        plan={"goal": f"{label} your {booking.service}",
+              "steps": [{"tool": tool, "reason": f"{label} with the business", "params": {"booking_id": booking_id, **params}}]},
+    )
+    db.add(task)
+    await db.commit()
+    await _queue(request, background, str(task.id))
+    return {"task_id": str(task.id), "status": TaskStatus.QUEUED.value}
+
+
+@router.post("/bookings/{booking_id}/cancel", status_code=202, tags=["bookings"])
+async def cancel_booking(booking_id: str, request: Request, background: BackgroundTasks,
+                         db: AsyncSession = Depends(get_db), user: dict = Depends(get_current_user)):
+    return await _booking_task(request, background, db, user, booking_id, "cancel_booking", "Cancel", {})
+
+
+@router.post("/bookings/{booking_id}/reschedule", status_code=202, tags=["bookings"])
+async def reschedule_booking(booking_id: str, body: RescheduleRequest, request: Request, background: BackgroundTasks,
+                             db: AsyncSession = Depends(get_db), user: dict = Depends(get_current_user)):
+    return await _booking_task(request, background, db, user, booking_id, "reschedule_booking", "Move",
+                               {"date": body.date, "time": body.time})
 
 
 # ── Memory ────────────────────────────────────────────────────────────────────
@@ -152,6 +214,7 @@ async def integrations(user: dict = Depends(get_current_user)):
         "real_business_calls": settings.twilio_configured and settings.ALLOW_REAL_BUSINESS_CALLS
                                and not settings.TEST_BUSINESS_PHONE,
         "voice": bool(settings.ELEVENLABS_API_KEY),
+        "call_approval": settings.REQUIRE_CALL_APPROVAL,
         "google_sign_in": settings.google_oauth_configured,
     }
 

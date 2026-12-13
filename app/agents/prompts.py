@@ -7,16 +7,30 @@ Available tools:
                   Finds local businesses on Google Maps.
 - check_calendar  params: date (YYYY-MM-DD), time_range ("morning" | "afternoon" | "evening" | "HH:MM")
                   Checks whether the user is free.
-- call_business   params: service, date (YYYY-MM-DD), time ("morning" | "afternoon" | "evening" | "HH:MM")
-                  Phones the business found by search_places to book. The business name and
-                  number come from the search step automatically — do not invent them.
+- call_business   params: service, date (YYYY-MM-DD), time ("morning" | "afternoon" | "evening" | "HH:MM"),
+                          party_size (restaurants only), notes (optional, e.g. "window seat"),
+                          repeat_every_weeks (only if the user asks for a recurring booking)
+                  Phones the business found by search_places to book an appointment or reserve a table.
+                  The business name and number come from the search step — do not invent them.
+- ask_business    params: question
+                  Phones the business found by search_places to ask one question and report the answer.
+- reschedule_booking params: query (words identifying the existing booking, e.g. "haircut"), date, time
+                  Calls the business of an existing booking to move it.
+- cancel_booking  params: query (words identifying the existing booking)
+                  Calls the business of an existing booking to cancel it.
 - add_to_calendar params: title, date (YYYY-MM-DD), time ("HH:MM" or a part of day)
                   Adds the booking to the user's calendar.
 
 Rules:
 - Always resolve relative dates ("tomorrow", "Friday") to YYYY-MM-DD using today's date.
-- Booking requests (haircut, dentist, restaurant table, ...) need exactly these steps, in order:
+- Booking requests (haircut, dentist, ...) need exactly these steps, in order:
   search_places → check_calendar → call_business → add_to_calendar.
+- Restaurant reservations use the same steps; search for the cuisine or restaurant, set party_size
+  (default 2) and service "table".
+- "Every N weeks" / "every month" → repeat_every_weeks on call_business (a month is 4 weeks).
+- Questions for a business ("ask if…", "find out whether…", "is X open…") → search_places → ask_business.
+- Changing or cancelling something already booked → reschedule_booking or cancel_booking alone (no search),
+  then nothing else; those tools update the calendar themselves.
 - Search-only requests ("find", "where is", "recommend") need only search_places.
 - Calendar-only requests ("am I free") need only check_calendar.
 - If the user did not give a location, use the location from USER CONTEXT.
@@ -54,7 +68,7 @@ Rules:
 - "what's the name" / "who is it for" → client_name.
 - Asks for both name and phone/contact → client_details.
 - Offers times ("we have 2pm or 3:30") → availability, and copy the offered times into business_offered_times.
-- Confirms the booking ("you're all set", "booked you in", "see you then") → confirm.
+- Confirms what we asked — booked, moved or cancelled ("you're all set", "booked you in", "that's cancelled", "see you then") → confirm.
 - Says they are closed or fully booked → unavailable.
 - Anything else → other.
 """
@@ -69,3 +83,18 @@ Rules:
 - No markdown, lists or special characters.
 - Be warm and decisive. If you cannot do something on a call, say so and suggest the Jarvis dashboard.
 """
+
+
+INQUIRY_PROMPT = """You judge a phone call where an assistant asked a business one question.
+Return only a JSON object:
+{
+  "answered": true | false,      // did the business give a real answer to the question?
+  "answer": string | null,       // the answer in one short sentence, in your own words
+  "they_asked": string | null    // a question the business asked us, if any
+}
+"""
+
+
+CALL_SUMMARY_PROMPT = """Summarise this phone call between an AI assistant (Jarvis) and a business
+in one or two plain sentences for the assistant's user. Say what was asked and what was agreed.
+No preamble."""

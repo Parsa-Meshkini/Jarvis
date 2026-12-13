@@ -12,7 +12,7 @@ from typing import Any
 from app.core.redis import get_redis
 
 TTL_SECONDS = 24 * 3600
-ACTIVE_STATUSES = {"queued", "initiated", "ringing", "in-progress", "calling"}
+ACTIVE_STATUSES = {"queued", "initiated", "ringing", "answered", "in-progress", "calling"}
 
 _memory: dict[str, dict[str, Any]] = {}
 
@@ -109,7 +109,10 @@ def summarize(call: dict[str, Any]) -> dict[str, Any]:
     return {
         "call_id": call["call_id"],
         "direction": call.get("direction"),
+        "purpose": call.get("purpose", "book"),
         "status": call.get("status"),
+        "summary": call.get("summary"),
+        "answer": call.get("answer"),
         "active": call.get("status") in ACTIVE_STATUSES,
         "business": call.get("business_name"),
         "service": call.get("service"),

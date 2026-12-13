@@ -1,12 +1,17 @@
 from urllib.parse import urlencode
 
 import pytest
+import twilio.rest
 from twilio.request_validator import RequestValidator
 
+import app.agents.planner as planner
 import app.api.voice as voice
+import app.services.call_flow as call_flow
 from app.core.config import settings
-from app.services import voice_calls
+from app.services import bookings, voice_calls
 from tests.conftest import make_user
+from tests.test_tasks import BOOKING_PLAN
+from tests.test_tools import FakeTwilio
 
 PUBLIC = "https://jarvis.example.test"
 
@@ -27,14 +32,42 @@ def signed(monkeypatch, client):
 
 @pytest.fixture
 def extractor(monkeypatch):
-    """Scripted answers from the booking extractor, in order."""
+    """Scripted answers from the LLM classifiers used during calls, in order."""
     queue = []
 
     async def fake(system, user, **_):
         return queue.pop(0)
-    monkeypatch.setattr(voice, "complete_json", fake)
+    monkeypatch.setattr(call_flow, "complete_json", fake)
     return queue
 
+
+@pytest.fixture
+def outcomes(monkeypatch):
+    """Captures finish_call(task_id, step_position, outcome=..., calendar_output=...)."""
+    seen = []
+
+    async def fake(task_id, step_position=None, *, outcome, calendar_output=None):
+        seen.append({"task_id": task_id, "position": step_position, **outcome, "calendar": calendar_output})
+    monkeypatch.setattr(call_flow, "finish_call", fake)
+    return seen
+
+
+@pytest.fixture
+def twilio_calls(monkeypatch):
+    monkeypatch.setattr(settings, "TWILIO_ACCOUNT_SID", "AC1")
+    monkeypatch.setattr(settings, "TWILIO_AUTH_TOKEN", "twilio-token")
+    monkeypatch.setattr(settings, "TWILIO_PHONE_NUMBER", "+15550001111")
+    monkeypatch.setattr(settings, "TEST_BUSINESS_PHONE", "+15559998888")
+    monkeypatch.setattr(twilio.rest, "Client", FakeTwilio)
+    FakeTwilio.placed = []
+    return FakeTwilio
+
+
+async def say(signed, cid, text):
+    return await signed(f"/voice/booking-respond?cid={cid}", {"SpeechResult": text})
+
+
+# ── Security ──────────────────────────────────────────────────────────────────
 
 async def test_webhooks_reject_unsigned_requests(signed):
     res = await signed("/voice/incoming", {"CallSid": "CA1", "From": "+15550000000"}, sign=False)
@@ -45,111 +78,282 @@ async def test_webhooks_refuse_when_voice_unconfigured(client):
     assert (await client.post("/voice/incoming", data={"CallSid": "CA1"})).status_code == 503
 
 
-async def test_booking_conversation_end_to_end(client, signed, extractor, monkeypatch):
+# ── Booking ───────────────────────────────────────────────────────────────────
+
+async def test_booking_conversation_records_the_booking(client, signed, extractor, outcomes):
     user, headers = await make_user(client)
-    await client.post("/memory", json={"key": "name", "value": "Ada"}, headers=headers)
     await client.post("/memory", json={"key": "phone", "value": "+1 416 555 0123"}, headers=headers)
-
-    finished = []
-
-    async def fake_finish(task_id, **kwargs):
-        finished.append((task_id, kwargs))
-    monkeypatch.setattr(voice, "finish_call", fake_finish)
-
-    call = await voice_calls.create_call(user_id=user["id"], task_id="task-1", business_name="Throne Barbershop",
+    call = await voice_calls.create_call(user_id=user["id"], task_id="task-1", step_position=2, purpose="book",
+                                         business_name="Throne Barbershop", business_phone="+14165550100",
                                          service="haircut", date="2026-12-15", time="afternoon",
                                          client_name="Ada", status="calling")
     cid = call["call_id"]
 
     opening = await signed(f"/voice/outbound?cid={cid}", {"CallSid": "CA9"})
-    assert opening.status_code == 200
     assert "<Gather" in opening.text and f"/voice/booking-respond?cid={cid}" in opening.text
-    assert "AI assistant calling on behalf of my client Ada" in opening.text
-    assert "Tuesday, December 15" in opening.text
+    assert "calling on behalf of my client Ada" in opening.text
+    assert "Tuesday, December 15, in the afternoon" in opening.text
 
     extractor.append({"asked_for": "client_details", "update_state": {}})
-    turn = await signed(f"/voice/booking-respond?cid={cid}", {"SpeechResult": "Sure, name and number?"})
-    assert "It's for Ada. The number is +1 416 555 0123." in turn.text
+    assert "It's for Ada. The number is +1 416 555 0123." in (await say(signed, cid, "Name and number?")).text
 
     extractor.append({"asked_for": "availability", "update_state": {"business_offered_times": "2pm or 3:30pm"}})
-    turn = await signed(f"/voice/booking-respond?cid={cid}", {"SpeechResult": "We have 2pm or 3:30pm"})
-    assert "2pm works. Please book that for Ada." in turn.text
-    assert (await voice_calls.get_call(cid))["booked_time"] == "2pm"
+    assert "2pm works. Please book that for Ada." in (await say(signed, cid, "We have 2pm or 3:30pm")).text
 
     extractor.append({"asked_for": "confirm", "update_state": {}})
-    turn = await signed(f"/voice/booking-respond?cid={cid}", {"SpeechResult": "You're all set, see you then"})
-    assert "<Hangup" in turn.text
+    assert "<Hangup" in (await say(signed, cid, "You're all set")).text
 
     stored = await voice_calls.get_call(cid)
-    assert stored["status"] == "booked"
-    assert [t["role"] for t in stored["transcript"]] == ["assistant", "user", "assistant", "user", "assistant",
-                                                          "user", "assistant"]
-    task_id, outcome = finished[0]
-    assert task_id == "task-1" and outcome["booked_time"] == "2pm"
-    assert outcome["calendar_output"]["title"] == "Haircut at Throne Barbershop"
-    assert outcome["calendar_output"]["start"].startswith("2026-12-15T14:00")
+    assert stored["status"] == "booked" and stored["finished"] is True
+    assert len(stored["transcript"]) == 7
+    done = outcomes[0]
+    assert done["task_id"] == "task-1" and done["position"] == 2
+    assert done["status"] == "booked" and done["booked_time"] == "2pm"
+    assert done["calendar"]["title"] == "Haircut at Throne Barbershop"
+    assert done["calendar"]["start"].startswith("2026-12-15T14:00")
 
-    # The dashboard sees it, other users don't.
+    upcoming = (await client.get("/bookings", headers=headers)).json()
+    assert upcoming[0]["business"] == "Throne Barbershop" and upcoming[0]["time"] == "2pm"
+
+    # The dashboard sees the call; other users don't.
     calls = (await client.get("/voice/calls", headers=headers)).json()["calls"]
-    assert calls[0]["status"] == "booked" and calls[0]["booked_time"] == "2pm"
-    detail = (await client.get(f"/voice/calls/{cid}", headers=headers)).json()
-    assert len(detail["transcript"]) == 7
+    assert calls[0]["status"] == "booked" and calls[0]["purpose"] == "book"
     _, bob = await make_user(client, name="Bob", email="bob@example.com")
     assert (await client.get(f"/voice/calls/{cid}", headers=bob)).status_code == 404
-    assert (await client.get("/voice/calls", headers=bob)).json()["calls"] == []
+    assert (await client.get("/bookings", headers=bob)).json() == []
 
 
-async def test_business_with_no_availability_ends_call(client, signed, extractor, monkeypatch):
-    finished = []
+async def test_offer_outside_window_is_pushed_back_once(signed, extractor, outcomes, monkeypatch):
+    async def busy_at_six(params):
+        return {"available": False}
+    monkeypatch.setattr(call_flow, "check_calendar", busy_at_six)
+    call = await voice_calls.create_call(purpose="book", business_name="Throne", service="haircut",
+                                         date="2026-12-15", time="afternoon", client_name="Ada", status="in-progress")
+    cid = call["call_id"]
 
-    async def fake_finish(task_id, **kwargs):
-        finished.append(kwargs["message"])
-    monkeypatch.setattr(voice, "finish_call", fake_finish)
+    extractor.append({"asked_for": "availability", "update_state": {"business_offered_times": "6pm"}})
+    assert "anything between 12pm and 5pm" in (await say(signed, cid, "We have 6pm")).text
+    assert (await voice_calls.get_call(cid)).get("booked_time") is None
 
-    call = await voice_calls.create_call(business_name="Throne", service="haircut", date="tomorrow",
-                                         time="afternoon", status="in-progress")
+    extractor.append({"asked_for": "availability", "update_state": {"business_offered_times": "6pm"}})
+    assert "6pm works. Please book that for Ada." in (await say(signed, cid, "Sorry, only 6pm")).text
+
+    extractor.append({"asked_for": "confirm", "update_state": {}})
+    await say(signed, cid, "You're booked")
+    assert outcomes[0]["message"] == ("Booked with Throne at 6pm (outside your preferred afternoon)"
+                                      " — this clashes with something on your calendar")
+
+
+async def test_reservation_asks_for_a_table(signed):
+    call = await voice_calls.create_call(purpose="book", kind="reservation", party_size=4, service="table",
+                                         business_name="Pai", date="2026-12-15", time="7pm", notes="a booth please",
+                                         status="calling")
+    res = await signed(f"/voice/outbound?cid={call['call_id']}", {"CallSid": "CA1"})
+    assert "reserve a table for 4 on Tuesday, December 15, around 7pm. a booth please." in res.text
+
+
+async def test_unavailable_business_tries_the_next_one(signed, extractor, outcomes, twilio_calls):
+    call = await voice_calls.create_call(
+        purpose="book", business_name="Throne", service="haircut", date="2026-12-15", time="afternoon",
+        status="in-progress", attempt=1,
+        alternatives=[{"name": "Legacy Cuts", "phone_number": "+14165550199", "address": "2 King St"},
+                      {"name": "Third Place", "phone_number": "+14165550111", "address": "3 King St"}])
     extractor.append({"asked_for": "unavailable", "update_state": {}})
-    res = await signed(f"/voice/booking-respond?cid={call['call_id']}", {"SpeechResult": "Sorry we're fully booked"})
-    assert "<Hangup" in res.text
-    assert (await voice_calls.get_call(call["call_id"]))["status"] == "unavailable"
-    assert finished == ["Throne had no availability"]
+    assert "<Hangup" in (await say(signed, call["call_id"], "Sorry, we're fully booked")).text
+
+    # Moved on to the next place instead of giving up.
+    assert outcomes == [] and len(twilio_calls.placed) == 1
+    retry = await voice_calls.get_call(twilio_calls.placed[0]["url"].split("cid=")[1])
+    assert retry["business_name"] == "Legacy Cuts" and retry["attempt"] == 2
+    assert [a["name"] for a in retry["alternatives"]] == ["Third Place"]
 
 
-async def test_silence_hangs_up_after_three_tries(signed, monkeypatch):
-    async def fake_finish(*a, **k):
-        pass
-    monkeypatch.setattr(voice, "finish_call", fake_finish)
-    call = await voice_calls.create_call(status="in-progress", date="tomorrow", time="afternoon", service="x")
+async def test_gives_up_when_no_alternatives_left(signed, extractor, outcomes):
+    call = await voice_calls.create_call(purpose="book", business_name="Throne", service="haircut",
+                                         date="tomorrow", time="afternoon", status="in-progress")
+    extractor.append({"asked_for": "unavailable", "update_state": {}})
+    await say(signed, call["call_id"], "We're closed")
+    assert outcomes[0]["status"] == "not_booked" and outcomes[0]["message"] == "Throne had no availability"
+
+
+async def test_silence_hangs_up_after_three_tries(signed, outcomes):
+    call = await voice_calls.create_call(purpose="book", business_name="X", status="in-progress",
+                                         date="tomorrow", time="afternoon", service="x")
     path = f"/voice/booking-respond?cid={call['call_id']}"
     assert "didn't catch that" in (await signed(path, {"SpeechResult": ""})).text
     assert "didn't catch that" in (await signed(path, {"SpeechResult": ""})).text
     assert "<Hangup" in (await signed(path, {"SpeechResult": ""})).text
+    assert outcomes[0]["message"] == "X didn't answer"
 
 
-async def test_status_callback_closes_unfinished_calls(signed, monkeypatch):
-    finished = []
-
-    async def fake_finish(task_id, **kwargs):
-        finished.append(kwargs["message"])
-    monkeypatch.setattr(voice, "finish_call", fake_finish)
-
-    call = await voice_calls.create_call(status="calling", task_id="t")
+async def test_status_callback_closes_unfinished_calls(signed, outcomes):
+    call = await voice_calls.create_call(status="calling", task_id="t", business_name="Throne", purpose="book")
     cid = call["call_id"]
     await signed(f"/voice/status-callback?cid={cid}", {"CallStatus": "ringing"})
     assert (await voice_calls.get_call(cid))["status"] == "ringing"
     await signed(f"/voice/status-callback?cid={cid}", {"CallStatus": "no-answer"})
     assert (await voice_calls.get_call(cid))["status"] == "no-answer"
-    assert finished == ["Call no answer — nothing was booked"]
+    assert outcomes[0]["message"] == "Throne didn't answer"
 
-    booked = await voice_calls.create_call(status="booked")
+    booked = await voice_calls.create_call(status="booked", business_name="Throne")
     await signed(f"/voice/status-callback?cid={booked['call_id']}", {"CallStatus": "completed"})
     assert (await voice_calls.get_call(booked["call_id"]))["status"] == "booked"
+    assert len(outcomes) == 1
+
+
+async def test_trial_call_hung_up_before_jarvis_spoke(signed, outcomes):
+    call = await voice_calls.create_call(status="calling", task_id="t", business_name="Throne", purpose="book")
+    await signed(f"/voice/status-callback?cid={call['call_id']}", {"CallStatus": "completed"})
+    assert "press any key after the trial message" in outcomes[0]["message"]
 
 
 async def test_expired_call_id_hangs_up(signed):
-    res = await signed("/voice/booking-respond?cid=doesnotexist", {"SpeechResult": "hello"})
+    res = await say(signed, "doesnotexist", "hello")
     assert "expired" in res.text and "<Hangup" in res.text
 
+
+# ── Questions, cancelling, rescheduling ───────────────────────────────────────
+
+async def test_inquiry_call_reports_the_answer(signed, extractor, outcomes):
+    call = await voice_calls.create_call(purpose="inquire", business_name="Shoppers", question="Are you open Sunday?",
+                                         client_name="Ada", status="calling", task_id="t", step_position=1)
+    cid = call["call_id"]
+    opening = await signed(f"/voice/outbound?cid={cid}", {"CallSid": "CA1"})
+    assert "I have a quick question: Are you open Sunday?" in opening.text
+
+    extractor.append({"answered": False, "they_asked": "Who is this?"})
+    assert "quick question for my client Ada" in (await say(signed, cid, "Who is this?")).text
+    extractor.append({"answered": True, "answer": "Yes, 10am to 6pm on Sundays"})
+    assert "<Hangup" in (await say(signed, cid, "We're open 10 to 6 on Sunday")).text
+    assert outcomes[0]["status"] == "answered"
+    assert outcomes[0]["message"] == "Shoppers: “Yes, 10am to 6pm on Sundays”"
+
+
+async def _booking(user_id: str):
+    return await bookings.record_booking({
+        "user_id": user_id, "business_name": "Throne", "business_phone": "+14165550100", "service": "haircut",
+        "date": "2026-12-20", "booked_time": "2pm"}, calendar_event_id=None)
+
+
+async def test_cancel_call_cancels_the_booking(client, signed, extractor, outcomes):
+    user, headers = await make_user(client)
+    booking = await _booking(user["id"])
+    call = await voice_calls.create_call(purpose="cancel", booking_id=str(booking.id), user_id=user["id"],
+                                         business_name="Throne", service="haircut", original_date="2026-12-20",
+                                         original_time="2pm", status="calling")
+    cid = call["call_id"]
+    assert "cancel a haircut booked for Sunday, December 20 at 2pm" in (
+        await signed(f"/voice/outbound?cid={cid}", {"CallSid": "CA1"})).text
+    extractor.append({"asked_for": "confirm", "update_state": {}})
+    assert "<Hangup" in (await say(signed, cid, "Okay, that's cancelled")).text
+    assert outcomes[0]["status"] == "cancelled"
+    assert (await client.get("/bookings", headers=headers)).json() == []
+
+
+async def test_reschedule_call_moves_the_booking(client, signed, extractor, outcomes):
+    user, headers = await make_user(client)
+    booking = await _booking(user["id"])
+    call = await voice_calls.create_call(purpose="reschedule", booking_id=str(booking.id), user_id=user["id"],
+                                         business_name="Throne", service="haircut", original_date="2026-12-20",
+                                         original_time="2pm", date="2026-12-22", time="morning", status="calling")
+    cid = call["call_id"]
+    assert "need to move. Do you have anything on Tuesday, December 22, in the morning?" in (
+        await signed(f"/voice/outbound?cid={cid}", {"CallSid": "CA1"})).text
+    extractor.append({"asked_for": "availability", "update_state": {"business_offered_times": "10am"}})
+    await say(signed, cid, "We can do 10am")
+    extractor.append({"asked_for": "confirm", "update_state": {}})
+    await say(signed, cid, "Done, see you then")
+    assert outcomes[0]["message"] == "Moved your haircut to Tuesday, December 22 at 10am"
+    moved = (await client.get("/bookings", headers=headers)).json()[0]
+    assert moved["date"] == "2026-12-22" and moved["time"] == "10am"
+
+
+# ── Approval, end to end ──────────────────────────────────────────────────────
+
+async def test_full_flow_with_approval_then_cancel_from_upcoming(client, signed, extractor, twilio_calls, monkeypatch):
+    async def plan(system, user, **_):
+        return BOOKING_PLAN
+    monkeypatch.setattr(planner, "complete_json", plan)
+
+    _, headers = await make_user(client)
+    task_id = (await client.post("/command", json={"user_input": "book a haircut"}, headers=headers)).json()["task_id"]
+    task = (await client.get(f"/tasks/{task_id}", headers=headers)).json()
+
+    # Nothing is dialled until the user approves.
+    assert task["status"] == "awaiting_approval" and twilio_calls.placed == []
+    assert [s["status"] for s in task["steps"]] == ["completed", "completed", "awaiting_approval", "pending"]
+    card = task["steps"][2]["output"]
+    assert card["message"].startswith("Call Sample Barber Co. to book a haircut on")
+    assert card["dialing"] == "your test number"
+
+    assert (await client.post(f"/tasks/{task_id}/approve", headers=headers)).status_code == 202
+    task = (await client.get(f"/tasks/{task_id}", headers=headers)).json()
+    assert len(twilio_calls.placed) == 1
+    assert [s["status"] for s in task["steps"]] == ["completed", "completed", "completed", "deferred"]
+    cid = task["steps"][2]["output"]["call_id"]
+
+    await signed(f"/voice/outbound?cid={cid}", {"CallSid": "CA123"})
+    extractor.append({"asked_for": "availability", "update_state": {"business_offered_times": "3pm"}})
+    await say(signed, cid, "We can do 3pm")
+    extractor.append({"asked_for": "confirm", "update_state": {}})
+    await say(signed, cid, "Great, you're booked")
+
+    task = (await client.get(f"/tasks/{task_id}", headers=headers)).json()
+    assert task["status"] == "completed"
+    assert task["steps"][2]["output"]["status"] == "booked"
+    assert task["steps"][3]["status"] == "completed" and "T15:00" in task["steps"][3]["output"]["start"]
+    assert task["summary"] == ("Found Sample Barber Co. → You're free → Booked with Sample Barber Co. at 3pm"
+                               " → Added to calendar")
+
+    # Cancel it from the Upcoming list: also needs approval, then a call.
+    booking = (await client.get("/bookings", headers=headers)).json()[0]
+    cancel_id = (await client.post(f"/bookings/{booking['booking_id']}/cancel", headers=headers)).json()["task_id"]
+    cancel = (await client.get(f"/tasks/{cancel_id}", headers=headers)).json()
+    assert cancel["status"] == "awaiting_approval"
+    assert cancel["steps"][0]["output"]["message"].startswith("Call Sample Barber Co. to cancel your haircut")
+
+    await client.post(f"/tasks/{cancel_id}/approve", headers=headers)
+    cancel_cid = (await client.get(f"/tasks/{cancel_id}", headers=headers)).json()["steps"][0]["output"]["call_id"]
+    extractor.append({"asked_for": "confirm", "update_state": {}})
+    await say(signed, cancel_cid, "No problem, it's cancelled")
+    assert (await client.get(f"/tasks/{cancel_id}", headers=headers)).json()["status"] == "completed"
+    assert (await client.get("/bookings", headers=headers)).json() == []
+
+
+async def test_declining_skips_the_call(client, twilio_calls, monkeypatch):
+    async def plan(system, user, **_):
+        return BOOKING_PLAN
+    monkeypatch.setattr(planner, "complete_json", plan)
+    _, headers = await make_user(client)
+    task_id = (await client.post("/command", json={"user_input": "book"}, headers=headers)).json()["task_id"]
+    assert (await client.post(f"/tasks/{task_id}/decline", headers=headers)).status_code == 200
+    task = (await client.get(f"/tasks/{task_id}", headers=headers)).json()
+    assert task["status"] == "partial" and twilio_calls.placed == []
+    assert [s["status"] for s in task["steps"]] == ["completed", "completed", "skipped", "skipped"]
+    assert (await client.post(f"/tasks/{task_id}/approve", headers=headers)).status_code == 409
+
+
+async def test_repeat_bookings_are_prepared_for_approval(client, twilio_calls):
+    from datetime import date
+
+    from app.services.task_runner import run_task
+
+    user, headers = await make_user(client)
+    await bookings.record_booking({"user_id": user["id"], "business_name": "Throne", "business_phone": "+14165550100",
+                                   "service": "haircut", "date": "2026-12-15", "booked_time": "2pm",
+                                   "repeat_every_weeks": 4}, calendar_event_id=None)
+    assert await bookings.schedule_repeats(today=date(2027, 1, 1)) == []      # not due yet
+    task_ids = await bookings.schedule_repeats(today=date(2027, 1, 6))        # a week before Jan 12
+    assert len(task_ids) == 1
+    assert await bookings.schedule_repeats(today=date(2027, 1, 7)) == []      # only once
+
+    await run_task(task_ids[0])
+    task = (await client.get(f"/tasks/{task_ids[0]}", headers=headers)).json()
+    assert task["status"] == "awaiting_approval"
+    assert task["steps"][1]["output"]["message"] == "Call Throne to book a haircut on Tue Jan 12, 2pm"
+
+
+# ── Inbound, audio, helpers ───────────────────────────────────────────────────
 
 async def test_inbound_call_recognises_user_by_phone(client, signed, monkeypatch):
     user, headers = await make_user(client)
@@ -166,13 +370,10 @@ async def test_inbound_call_recognises_user_by_phone(client, signed, monkeypatch
     res = await signed("/voice/incoming", {"CallSid": "CA5", "From": "+14165550123"})
     assert "Hi Ada, it's Jarvis" in res.text
     cid = res.text.split("cid=")[1].split('"')[0]
-
     reply = await signed(f"/voice/inbound-respond?cid={cid}", {"SpeechResult": "What's on tomorrow?"})
     assert "Sure, I can help with that." in reply.text
     assert "The caller is Ada" in seen[0][0]["content"]
-
-    bye = await signed(f"/voice/inbound-respond?cid={cid}", {"SpeechResult": "ok bye"})
-    assert "<Hangup" in bye.text
+    assert "<Hangup" in (await signed(f"/voice/inbound-respond?cid={cid}", {"SpeechResult": "ok bye"})).text
 
 
 @pytest.mark.parametrize("name", ["../../etc/passwd", "audio.mp3", "a" * 32 + ".wav", "%2e%2e"])
@@ -189,94 +390,13 @@ async def test_audio_serves_generated_files(client, tmp_path, monkeypatch):
 
 
 def test_booking_reply_never_invents_a_name():
-    reply, _, _ = voice.booking_reply({"asked_for": "client_name"}, {"client_name": ""}, "who's it for?")
+    reply, _, _ = call_flow.booking_reply({"asked_for": "client_name"}, {"client_name": ""}, "who's it for?")
     assert "Jarvis" in reply
 
 
-async def test_real_call_completes_the_deferred_task(client, signed, extractor, monkeypatch):
-    """Command → planner → Twilio call → webhook conversation → task updated in the DB."""
-    import app.agents.planner as planner
-    import twilio.rest
-
-    from tests.test_tasks import BOOKING_PLAN
-    from tests.test_tools import FakeTwilio
-
-    async def plan(system, user, **_):
-        return BOOKING_PLAN
-    monkeypatch.setattr(planner, "complete_json", plan)
-    monkeypatch.setattr(settings, "TWILIO_ACCOUNT_SID", "AC1")
-    monkeypatch.setattr(settings, "TWILIO_PHONE_NUMBER", "+15550001111")
-    monkeypatch.setattr(settings, "TEST_BUSINESS_PHONE", "+15559998888")
-    monkeypatch.setattr(twilio.rest, "Client", FakeTwilio)
-
-    _, headers = await make_user(client)
-    task_id = (await client.post("/command", json={"user_input": "book a haircut"}, headers=headers)).json()["task_id"]
-    task = (await client.get(f"/tasks/{task_id}", headers=headers)).json()
-    assert [s["status"] for s in task["steps"]] == ["completed", "completed", "completed", "deferred"]
-    assert task["summary"].endswith("Will be added to your calendar once the call confirms a time")
-    cid = task["steps"][2]["output"]["call_id"]
-
-    await signed(f"/voice/outbound?cid={cid}", {"CallSid": "CA123"})
-    extractor.append({"asked_for": "availability", "update_state": {"business_offered_times": "3pm"}})
-    await signed(f"/voice/booking-respond?cid={cid}", {"SpeechResult": "We can do 3pm"})
-    extractor.append({"asked_for": "confirm", "update_state": {}})
-    await signed(f"/voice/booking-respond?cid={cid}", {"SpeechResult": "Great, you're booked"})
-
-    task = (await client.get(f"/tasks/{task_id}", headers=headers)).json()
-    call_step, calendar_step = task["steps"][2], task["steps"][3]
-    assert task["status"] == "completed"
-    assert call_step["output"]["status"] == "booked" and call_step["output"]["booked_time"] == "3pm"
-    assert calendar_step["status"] == "completed"
-    assert "T15:00" in calendar_step["output"]["start"]
-    assert task["summary"] == "Found Sample Barber Co. → Booked with Sample Barber Co. at 3pm"
-
-
-async def test_offer_outside_window_is_pushed_back_once(client, signed, extractor, monkeypatch):
-    """Asked for the afternoon, offered 6pm: ask once for the afternoon, then accept and flag it."""
-    recorded = []
-
-    async def fake_finish(task_id, **kwargs):
-        recorded.append(kwargs["message"])
-
-    async def busy_at_six(params):
-        return {"available": False, "message": "1 event"}
-    monkeypatch.setattr(voice, "finish_call", fake_finish)
-    monkeypatch.setattr(voice, "check_calendar", busy_at_six)
-
-    call = await voice_calls.create_call(business_name="Throne", service="haircut", date="2026-12-15",
-                                         time="afternoon", client_name="Ada", status="in-progress")
-    cid = call["call_id"]
-
-    extractor.append({"asked_for": "availability", "update_state": {"business_offered_times": "6pm"}})
-    first = await signed(f"/voice/booking-respond?cid={cid}", {"SpeechResult": "We have 6pm"})
-    assert "anything between 12pm and 5pm" in first.text
-    assert (await voice_calls.get_call(cid)).get("booked_time") is None
-
-    extractor.append({"asked_for": "availability", "update_state": {"business_offered_times": "6pm"}})
-    second = await signed(f"/voice/booking-respond?cid={cid}", {"SpeechResult": "Sorry, only 6pm"})
-    assert "6pm works. Please book that for Ada." in second.text
-
-    extractor.append({"asked_for": "confirm", "update_state": {}})
-    await signed(f"/voice/booking-respond?cid={cid}", {"SpeechResult": "You're booked"})
-    assert recorded == ["Booked with Throne at 6pm (outside your preferred afternoon)"
-                        " — this clashes with something on your calendar"]
-
-
 def test_fits_window():
-    assert voice.fits_window("2pm", "afternoon")
-    assert voice.fits_window("5pm", "afternoon")
-    assert not voice.fits_window("6pm", "afternoon")
-    assert not voice.fits_window("9am", "afternoon")
-    assert voice.fits_window("6pm", "")
-
-
-async def test_trial_call_hung_up_before_jarvis_spoke(signed, monkeypatch):
-    messages = []
-
-    async def fake_finish(task_id, **kwargs):
-        messages.append(kwargs["message"])
-    monkeypatch.setattr(voice, "finish_call", fake_finish)
-
-    call = await voice_calls.create_call(status="calling", task_id="t")
-    await signed(f"/voice/status-callback?cid={call['call_id']}", {"CallStatus": "completed"})
-    assert "press any key after the trial message" in messages[0]
+    assert call_flow.fits_window("2pm", "afternoon")
+    assert call_flow.fits_window("5pm", "afternoon")
+    assert not call_flow.fits_window("6pm", "afternoon")
+    assert not call_flow.fits_window("9am", "afternoon")
+    assert call_flow.fits_window("6pm", "")

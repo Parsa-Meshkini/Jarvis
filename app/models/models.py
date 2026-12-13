@@ -19,6 +19,7 @@ class TaskStatus(str, Enum):
     QUEUED    = "queued"
     PLANNING  = "planning"
     EXECUTING = "executing"
+    AWAITING_APPROVAL = "awaiting_approval"
     COMPLETED = "completed"
     PARTIAL   = "partial"
     FAILED    = "failed"
@@ -88,6 +89,48 @@ class TaskStep(Base):
             "reason": self.reason,
             "status": self.status,
             "output": output,
+        }
+
+
+class Booking(Base):
+    """An appointment or reservation Jarvis confirmed on a call."""
+
+    __tablename__ = "bookings"
+
+    id:                Mapped[uuid.UUID]  = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id:           Mapped[str]        = mapped_column(String(100), index=True)
+    task_id:           Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # Bookings that repeat share a series id.
+    series_id:         Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
+    kind:              Mapped[str]        = mapped_column(String(20), default="appointment")  # or "reservation"
+    business_name:     Mapped[str]        = mapped_column(String(255))
+    business_phone:    Mapped[str | None] = mapped_column(String(40), nullable=True)
+    address:           Mapped[str | None] = mapped_column(Text, nullable=True)
+    service:           Mapped[str]        = mapped_column(String(255), default="appointment")
+    party_size:        Mapped[int | None] = mapped_column(Integer, nullable=True)
+    date:              Mapped[str]        = mapped_column(String(10))   # YYYY-MM-DD
+    time:              Mapped[str]        = mapped_column(String(20))   # as agreed on the call, e.g. "2pm"
+    status:            Mapped[str]        = mapped_column(String(20), default="confirmed")  # or "cancelled"
+    calendar_event_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    repeat_every_weeks: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    next_scheduled:    Mapped[bool]       = mapped_column(default=False)
+    created_at:        Mapped[datetime]   = mapped_column(DateTime, default=utcnow)
+    updated_at:        Mapped[datetime]   = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "booking_id": str(self.id),
+            "kind": self.kind,
+            "business": self.business_name,
+            "address": self.address,
+            "service": self.service,
+            "party_size": self.party_size,
+            "date": self.date,
+            "time": self.time,
+            "status": self.status,
+            "has_calendar_event": bool(self.calendar_event_id),
+            "repeat_every_weeks": self.repeat_every_weeks,
+            "task_id": self.task_id,
         }
 
 

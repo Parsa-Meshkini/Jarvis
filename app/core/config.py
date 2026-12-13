@@ -50,6 +50,10 @@ class Settings(BaseSettings):
     # Real businesses are only dialled when this is explicitly enabled.
     ALLOW_REAL_BUSINESS_CALLS: bool = False
     MAX_CALL_TURNS: int = 12
+    # Ask the user before any real call is placed.
+    REQUIRE_CALL_APPROVAL: bool = True
+    # How many businesses to try for one booking (the first + alternatives).
+    MAX_CALL_ATTEMPTS: int = 3
 
     # ElevenLabs
     ELEVENLABS_API_KEY:  str = ""

@@ -152,6 +152,11 @@ async def add_to_calendar(params: dict) -> dict:
         "description": "Booked by Jarvis",
         "start": {"dateTime": start.isoformat(), "timeZone": settings.TIMEZONE},
         "end":   {"dateTime": end.isoformat(),   "timeZone": settings.TIMEZONE},
+        # Free reminders from Google: a pop-up an hour before and an email the day before.
+        "reminders": {"useDefault": False, "overrides": [
+            {"method": "popup", "minutes": 60},
+            {"method": "email", "minutes": 24 * 60},
+        ]},
     }
     try:
         created = await asyncio.to_thread(
@@ -170,3 +175,42 @@ async def add_to_calendar(params: dict) -> dict:
         "calendar": source,
         "message": f"Added '{title}' on {start:%a %b %d at %H:%M}",
     }
+
+
+async def move_event(user_id: str | None, event_id: str, date: str, time: str, minutes: int = 60) -> dict:
+    """Move an existing event to a new date and time (after a reschedule)."""
+    calendar = await _calendar(user_id)
+    if calendar is None:
+        return {"status": "skipped", "message": "No calendar connected"}
+    service, calendar_id, _ = calendar
+    try:
+        start = datetime.combine(parse_date(date), parse_time(time), tzinfo=tz())
+    except ValueError as exc:
+        return {"status": "error", "message": str(exc)}
+    body = {
+        "start": {"dateTime": start.isoformat(), "timeZone": settings.TIMEZONE},
+        "end": {"dateTime": (start + timedelta(minutes=minutes)).isoformat(), "timeZone": settings.TIMEZONE},
+    }
+    try:
+        updated = await asyncio.to_thread(
+            lambda: service.events().patch(calendarId=calendar_id, eventId=event_id, body=body).execute()
+        )
+    except Exception as exc:
+        logger.error("Calendar move failed: %s", exc)
+        return {"status": "error", "message": f"Could not move the event: {exc}"}
+    return {"status": "moved", "start": start.isoformat(), "link": updated.get("htmlLink"),
+            "message": f"Moved to {start:%a %b %d at %H:%M}"}
+
+
+async def delete_event(user_id: str | None, event_id: str) -> dict:
+    """Remove an event (after a cancellation)."""
+    calendar = await _calendar(user_id)
+    if calendar is None:
+        return {"status": "skipped", "message": "No calendar connected"}
+    service, calendar_id, _ = calendar
+    try:
+        await asyncio.to_thread(lambda: service.events().delete(calendarId=calendar_id, eventId=event_id).execute())
+    except Exception as exc:
+        logger.error("Calendar delete failed: %s", exc)
+        return {"status": "error", "message": f"Could not remove the event: {exc}"}
+    return {"status": "deleted", "message": "Removed from your calendar"}

@@ -1,12 +1,13 @@
 """Twilio voice webhooks and the dashboard's call endpoints.
 
-Outbound booking call:  /voice/outbound → /voice/booking-respond (loop) → hang up
-Inbound call:           /voice/incoming → /voice/inbound-respond (loop)
-Call progress:          /voice/status-callback
+Outbound call:   /voice/outbound → /voice/booking-respond (loop) → hang up
+Inbound call:    /voice/incoming → /voice/inbound-respond (loop)
+Call progress:   /voice/status-callback
+
+What Jarvis says on outbound calls lives in app/services/call_flow.py.
 """
 import asyncio
 import hashlib
-import json
 import logging
 import re
 from pathlib import Path
@@ -17,16 +18,12 @@ from twilio.request_validator import RequestValidator
 from twilio.twiml.voice_response import Gather, VoiceResponse
 
 from app.agents.memory import build_user_context, find_user_by_phone
-from app.agents.prompts import BOOKING_EXTRACTOR_PROMPT, INBOUND_PROMPT
+from app.agents.prompts import INBOUND_PROMPT
 from app.core.config import settings
 from app.core.public_url import get_public_url
-from app.services import voice_calls
+from app.services import call_flow, voice_calls
 from app.services.auth_service import get_current_user
-from app.services.llm_service import LLMError, complete_chat, complete_json
-from app.services.task_runner import finish_call
-from app.tools.calendar_tool import add_to_calendar
-from app.tools.calendar_tool import check_calendar
-from app.tools.timeparse import find_offered_time, parse_date, parse_time, time_window
+from app.services.llm_service import LLMError, complete_chat
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/voice", tags=["voice"])
@@ -121,29 +118,6 @@ async def _speak_and_hang_up(text: str) -> Response:
     return Response(str(twiml), media_type="application/xml")
 
 
-def _spoken_date(value: str) -> str:
-    try:
-        day = parse_date(value)
-    except ValueError:
-        return value or "tomorrow"
-    return day.strftime("%A, %B ") + str(day.day)
-
-
-def _spoken_clock(value) -> str:
-    """time(17, 0) → '5pm', time(14, 30) → '2:30pm'."""
-    hour = value.hour % 12 or 12
-    minutes = f":{value.minute:02d}" if value.minute else ""
-    return f"{hour}{minutes}{'am' if value.hour < 12 else 'pm'}"
-
-
-def fits_window(offered: str, wanted: str) -> bool:
-    """Whether an offered time (e.g. '6pm') falls inside the window the user asked for."""
-    if not wanted:
-        return True
-    start, end = time_window(wanted)
-    return start <= parse_time(offered) <= end
-
-
 def _missing_call() -> Response:
     twiml = VoiceResponse()
     twiml.say("Sorry, this call has expired. Goodbye.", voice=POLLY_VOICE)
@@ -151,7 +125,7 @@ def _missing_call() -> Response:
     return Response(str(twiml), media_type="application/xml")
 
 
-# ── Outbound booking calls ────────────────────────────────────────────────────
+# ── Outbound calls ────────────────────────────────────────────────────────────
 
 @router.post("/outbound")
 async def outbound_answered(cid: str, form: dict = Depends(twilio_form)):
@@ -159,116 +133,15 @@ async def outbound_answered(cid: str, form: dict = Depends(twilio_form)):
     call = await voice_calls.get_call(cid)
     if call is None:
         return _missing_call()
-
-    who = f"my client {call['client_name']}" if call.get("client_name") else "a client"
-    opening = (
-        f"Hi, this is Jarvis, an AI assistant calling on behalf of {who}. "
-        f"I'd like to book a {call['service']} for {_spoken_date(call['date'])}, "
-        f"ideally in the {call['time']}. Do you have anything available?"
-    )
+    line = call_flow.opening(call)
     await voice_calls.update_call(cid, status="in-progress", call_sid=form.get("CallSid") or call.get("call_sid"))
-    await voice_calls.append_turn(cid, "assistant", opening)
-    return await _speak_and_listen(opening, f"/voice/booking-respond?cid={cid}")
-
-
-async def _extract_signal(utterance: str, call: dict) -> dict:
-    context = {
-        "we_want": {"service": call.get("service"), "date": call.get("date"), "time": call.get("time")},
-        "recent_transcript": [{"role": t["role"], "content": t["content"]} for t in call.get("transcript", [])[-6:]],
-        "business_just_said": utterance,
-    }
-    try:
-        return await complete_json(BOOKING_EXTRACTOR_PROMPT, json.dumps(context), max_tokens=200, temperature=0)
-    except LLMError as exc:
-        logger.error("Booking extractor failed: %s", exc)
-        return {"asked_for": "other", "update_state": {}}
-
-
-def booking_reply(signal: dict, call: dict, utterance: str, phone: str = "") -> tuple[str, dict, str | None]:
-    """Deterministic reply to the business, so the agent never invents details.
-
-    Returns (what to say, fields to save on the call, final status if the call should end).
-    """
-    asked = signal.get("asked_for") or "other"
-    updates = {k: v for k, v in (signal.get("update_state") or {}).items() if v}
-    name = call.get("client_name") or ""
-    booked = call.get("booked_time")
-    date_text = _spoken_date(call.get("date", ""))
-    patch: dict = {}
-    goodbye = "Perfect, thank you so much. Have a great day — goodbye!"
-
-    if asked == "client_name":
-        return (f"It's for {name}." if name else "Please put it under Jarvis — my client will confirm on arrival."), patch, None
-    if asked == "phone":
-        return (f"The number is {phone}." if phone else "You can reach us at the number I'm calling from."), patch, None
-    if asked == "client_details":
-        parts = [f"It's for {name}." if name else "Please put it under Jarvis.",
-                 f"The number is {phone}." if phone else "You can reach us at the number I'm calling from."]
-        return " ".join(parts), patch, None
-    if asked == "service":
-        return f"It's for a {call.get('service') or 'standard appointment'}.", patch, None
-    if asked in ("date", "time"):
-        return f"{date_text}, ideally in the {call.get('time') or 'afternoon'}.", patch, None
-
-    if asked == "availability":
-        offered = find_offered_time(updates.get("business_offered_times") or "") or find_offered_time(utterance)
-        if not offered:
-            return "That sounds good — what time would that be?", patch, None
-        wanted = call.get("time") or ""
-        if not fits_window(offered, wanted) and not call.get("asked_for_window"):
-            # Ask once for the time the user wanted before settling for something else.
-            start, end = time_window(wanted)
-            patch["asked_for_window"] = True
-            return (f"Hmm, {offered} is a little outside what my client asked for. "
-                    f"Is there anything between {_spoken_clock(start)} and {_spoken_clock(end)}?"), patch, None
-        patch["booked_time"] = offered
-        patch["outside_window"] = not fits_window(offered, wanted)
-        who = f" for {name}" if name else ""
-        return f"{offered} works. Please book that{who}.", patch, None
-
-    if asked == "confirm":
-        if booked:
-            return goodbye, patch, "booked"
-        if offered := find_offered_time(utterance):
-            patch["booked_time"] = offered
-            return goodbye, patch, "booked"
-        return "Great — what time is that booked for?", patch, None
-
-    if asked == "unavailable":
-        return "No problem, thanks for checking. Have a good day — goodbye!", patch, "unavailable"
-
-    if booked:
-        return f"Just to confirm — that's {booked} on {date_text}?", patch, None
-    return f"Do you have anything on {date_text} in the {call.get('time') or 'afternoon'}?", patch, None
-
-
-async def _record_booking(call: dict) -> None:
-    """After a confirmed booking: add it to the calendar and update the task."""
-    message = f"Booked with {call.get('business_name')} at {call.get('booked_time')}"
-    if call.get("outside_window"):
-        message += f" (outside your preferred {call.get('time')})"
-        # Only the requested window was checked before the call.
-        free = await check_calendar({"user_id": call.get("user_id"), "date": call.get("date"),
-                                     "time_range": call.get("booked_time")})
-        if free.get("available") is False:
-            message += " — this clashes with something on your calendar"
-    calendar = await add_to_calendar({
-        "user_id": call.get("user_id"),
-        "business_name": call.get("business_name"),
-        "service": call.get("service"),
-        "date": call.get("date"),
-        "booked_time": call.get("booked_time"),
-    })
-    await finish_call(
-        call.get("task_id"),
-        message=message,
-        booked_time=call.get("booked_time"),
-        calendar_output=calendar,
-    )
+    await voice_calls.append_turn(cid, "assistant", line)
+    return await _speak_and_listen(line, f"/voice/booking-respond?cid={cid}")
 
 
 @router.post("/booking-respond")
 async def booking_respond(cid: str, background: BackgroundTasks, form: dict = Depends(twilio_form)):
+    """Each turn of an outbound call, whatever its purpose."""
     call = await voice_calls.get_call(cid)
     if call is None:
         return _missing_call()
@@ -280,35 +153,26 @@ async def booking_respond(cid: str, background: BackgroundTasks, form: dict = De
         await voice_calls.update_call(cid, silences=silences)
         if silences >= MAX_SILENCES:
             await voice_calls.update_call(cid, status="no-answer")
-            background.add_task(finish_call, call.get("task_id"), message="Nobody answered on the call")
+            background.add_task(call_flow.finish, call, "no-answer")
             return await _speak_and_hang_up("I'm having trouble hearing you, so I'll call back later. Goodbye!")
         return await _speak_and_listen("Sorry, I didn't catch that — could you say it again?", action)
 
     call = await voice_calls.append_turn(cid, "user", heard)
-    signal = await _extract_signal(heard, call)
-    context = await build_user_context(call.get("user_id"))
-    reply, patch, final_status = booking_reply(signal, call, heard, phone=context.get("phone", ""))
-
+    reply, patch, final_status = await call_flow.respond(call, heard)
     if not final_status and len(call["transcript"]) >= settings.MAX_CALL_TURNS * 2:
         reply, final_status = "Thanks for your time — I'll follow up later. Goodbye!", "ended"
 
     call = await voice_calls.update_call(cid, silences=0, **patch)
     await voice_calls.append_turn(cid, "assistant", reply)
-
     if final_status:
-        await voice_calls.update_call(cid, status=final_status)
-        if final_status == "booked":
-            background.add_task(_record_booking, call)
-        else:
-            message = (f"{call.get('business_name')} had no availability" if final_status == "unavailable"
-                       else "The call ended without a booking")
-            background.add_task(finish_call, call.get("task_id"), message=message)
+        call = await voice_calls.update_call(cid, status=final_status)
+        background.add_task(call_flow.finish, call, final_status)
         return await _speak_and_hang_up(reply)
     return await _speak_and_listen(reply, action)
 
 
 @router.post("/status-callback")
-async def status_callback(cid: str, form: dict = Depends(twilio_form)):
+async def status_callback(cid: str, background: BackgroundTasks, form: dict = Depends(twilio_form)):
     call = await voice_calls.get_call(cid)
     status = form.get("CallStatus", "")
     if call is None or not status:
@@ -316,15 +180,8 @@ async def status_callback(cid: str, form: dict = Depends(twilio_form)):
     if call.get("status") in voice_calls.ACTIVE_STATUSES:
         if status in TERMINAL_TWILIO:
             final = "ended" if status == "completed" else status
-            await voice_calls.update_call(cid, status=final)
-            if final == "ended" and not call.get("transcript"):
-                # Answered, but our webhook was never asked what to say. On Twilio trial
-                # accounts that means the trial message wasn't followed by a key press.
-                message = ("The call ended before Jarvis could speak — on a Twilio trial account, "
-                           "press any key after the trial message")
-            else:
-                message = f"Call {final.replace('-', ' ')} — nothing was booked"
-            await finish_call(call.get("task_id"), message=message)
+            call = await voice_calls.update_call(cid, status=final)
+            background.add_task(call_flow.finish, call, final)
         else:
             await voice_calls.update_call(cid, status=status)
     return Response(status_code=204)
@@ -337,7 +194,7 @@ async def incoming(form: dict = Depends(twilio_form)):
     user_id = await find_user_by_phone(form.get("From", ""))
     context = await build_user_context(user_id)
     call = await voice_calls.create_call(
-        user_id=user_id, direction="inbound", status="in-progress",
+        user_id=user_id, direction="inbound", purpose="chat", status="in-progress",
         call_sid=form.get("CallSid"), business_name=form.get("From", "Caller"),
     )
     greeting = (f"Hi {context['name']}, it's Jarvis. How can I help?" if user_id and context.get("name")

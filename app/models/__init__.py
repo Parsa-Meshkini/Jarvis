@@ -1,3 +1,3 @@
-from app.models.models import Task, TaskStatus, TaskStep, User, UserMemory
+from app.models.models import Booking, Task, TaskStatus, TaskStep, User, UserMemory
 
-__all__ = ["Task", "TaskStatus", "TaskStep", "User", "UserMemory"]
+__all__ = ["Booking", "Task", "TaskStatus", "TaskStep", "User", "UserMemory"]
