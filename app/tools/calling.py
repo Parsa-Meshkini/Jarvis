@@ -103,7 +103,8 @@ def _places_to_call(params: dict, one_per_business: bool) -> list[dict]:
 async def prepare(tool: str, params: dict) -> dict:
     """The call record fields for a tool invocation, or {"status": "error"/"skipped", ...}."""
     user_id = params.get("user_id")
-    common = {"user_id": user_id, "task_id": params.get("task_id"), "step_position": params.get("step_position")}
+    common = {"user_id": user_id, "task_id": params.get("task_id"), "step_position": params.get("step_position"),
+              "time_changed": bool(params.get("time_changed"))}
 
     if tool == "get_quotes":
         places = _places_to_call(params, one_per_business=True)

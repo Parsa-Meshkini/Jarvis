@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 # Fields that carry over when Jarvis moves on to the next business.
 CARRY_OVER = ("user_id", "task_id", "step_position", "purpose", "kind", "party_size", "service", "notes",
-              "date", "time", "repeat_every_weeks", "series_id")
+              "date", "time", "repeat_every_weeks", "series_id", "time_changed")
 RETRYABLE = {"unavailable", "no-answer", "busy", "failed", "ended"}
 CONFIRM_WORDS = re.compile(r"\b(booked|all set|confirmed|you're in|youre in|got you|put you down|see you)\b", re.IGNORECASE)
 
@@ -358,7 +358,9 @@ async def _booked(call: dict) -> None:
     message = f"Booked with {call['business_name']} at {call['booked_time']}"
     if call.get("outside_window"):
         message += f" (outside your preferred {call.get('time')})"
-        # Only the requested window was checked before the call.
+    if call.get("outside_window") or call.get("time_changed"):
+        # The calendar was only checked for the requested window (or the day/time
+        # before the user changed it on the approval card), so check the booked slot.
         free = await check_calendar({"user_id": user_id, "date": call.get("date"), "time_range": call["booked_time"]})
         if free.get("available") is False:
             message += ", this clashes with something on your calendar"

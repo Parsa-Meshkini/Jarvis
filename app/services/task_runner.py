@@ -148,6 +148,8 @@ def change_call_time(task: Task, date: str | None, time: str | None) -> bool:
         facts["date"] = date
     if time:
         facts["time"] = time
+    # The calendar was checked for the old day/time; check again once it's booked.
+    facts["time_changed"] = True
     task.plan = {**task.plan, "facts": facts}
     return True
 
