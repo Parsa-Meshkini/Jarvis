@@ -54,6 +54,12 @@ class Settings(BaseSettings):
     REQUIRE_CALL_APPROVAL: bool = True
     # How many businesses to try for one booking (the first + alternatives).
     MAX_CALL_ATTEMPTS: int = 3
+    # Call screening: unknown callers to the Twilio number get Jarvis, who takes a
+    # message for the number's owner. The owner is the account with this email,
+    # or the first account created when it's blank.
+    CALL_SCREENING: bool = True
+    SCREENING_OWNER_EMAIL: str = ""
+    MAX_SCREEN_TURNS: int = 4
 
     # ElevenLabs
     ELEVENLABS_API_KEY:  str = ""
