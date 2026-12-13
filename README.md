@@ -43,7 +43,7 @@ Jarvis:  ✓ Search places     High Altitude Barbershop · ★ 5.0
 
 **Stay in control**
 - An **approval card** before every real call, nothing is dialled without your tap.
-- A **live transcript** of every call, plus a short summary afterwards.
+- A **live transcript** of every call, plus a short summary afterwards, kept in the Calls tab for `CALL_HISTORY_DAYS` (default 30).
 - **Rate limits**, sign-in attempts, sign-ups and new requests are capped (`LOGIN_RATE_LIMIT`, `REGISTER_RATE_LIMIT`, `COMMAND_RATE_LIMIT`, 0 turns one off), so nobody can guess passwords or run up your OpenAI bill.
 - **Your data**, download everything Jarvis keeps about you (requests, bookings, call transcripts, memory, screening rules) as one JSON file, or delete your account and all of it from the Memory tab. Deleting also disconnects Google.
 - **Test mode**: while `TEST_BUSINESS_PHONE` is set, every call rings *your* phone instead of the business.

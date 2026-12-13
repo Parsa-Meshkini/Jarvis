@@ -50,6 +50,8 @@ class Settings(BaseSettings):
     # Real businesses are only dialled when this is explicitly enabled.
     ALLOW_REAL_BUSINESS_CALLS: bool = False
     MAX_CALL_TURNS: int = 12
+    # How long call records and transcripts stay in the Calls tab.
+    CALL_HISTORY_DAYS: int = 30
     # Ask the user before any real call is placed.
     REQUIRE_CALL_APPROVAL: bool = True
     # How many businesses to try for one booking (the first + alternatives).

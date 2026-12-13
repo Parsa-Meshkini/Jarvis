@@ -9,14 +9,15 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+from app.core.config import settings
 from app.core.redis import get_redis
 
-TTL_SECONDS = 24 * 3600
+DAY = 24 * 3600
 # Phases of a "hold for me" call, set by the hold flow rather than by Twilio.
 HOLD_PHASES = {"in-menu", "on-hold", "human-check", "transferring", "connected"}
 ACTIVE_STATUSES = {"queued", "initiated", "ringing", "answered", "in-progress", "calling"} | HOLD_PHASES
-# Messages from screened calls are worth keeping longer than a day.
-KEEP_SECONDS = {"screen": 30 * 24 * 3600}
+# Messages from screened calls are kept at least this long, whatever CALL_HISTORY_DAYS says.
+MIN_KEEP_SECONDS = {"screen": 30 * DAY}
 # An inbound call with no webhook for this long has been hung up.
 INBOUND_IDLE_SECONDS = 2 * 60
 
@@ -41,7 +42,8 @@ async def _write(call: dict[str, Any]) -> None:
     if redis is None:
         _memory[call["call_id"]] = call
         return
-    ttl = KEEP_SECONDS.get(call.get("purpose"), TTL_SECONDS)
+    ttl = max(settings.CALL_HISTORY_DAYS, 1) * DAY
+    ttl = max(ttl, MIN_KEEP_SECONDS.get(call.get("purpose"), 0))
     await redis.set(_key(call["call_id"]), json.dumps(call), ex=ttl)
     if call.get("user_id"):
         user_key = _user_key(call["user_id"])

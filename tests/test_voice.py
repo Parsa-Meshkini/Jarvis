@@ -10,6 +10,7 @@ import app.services.bill_flow as bill_flow
 import app.services.call_flow as call_flow
 import app.services.hold_flow as hold_flow
 from app.core.config import settings
+from app.core.redis import get_redis
 from app.services import bookings, voice_calls
 from tests.conftest import make_user
 from tests.test_tasks import BOOKING_PLAN
@@ -759,3 +760,18 @@ async def test_goodbye_without_a_booking_ends_without_one(signed, extractor, out
 def test_facts_use_the_real_date_and_no_invented_one():
     facts = call_flow._facts({"purpose": "quote", "question": "price?", "business_name": "X"}, "")
     assert "date" not in facts and facts["today"]
+
+
+async def test_call_history_is_kept_for_configured_days(monkeypatch):
+    redis = await get_redis()
+    if redis is None:
+        pytest.skip("needs Redis for TTLs")
+    monkeypatch.setattr(settings, "CALL_HISTORY_DAYS", 7)
+    booking = await voice_calls.create_call(user_id="u1", purpose="booking")
+    screened = await voice_calls.create_call(user_id="u1", purpose="screen")
+
+    week = 7 * 24 * 3600
+    assert week - 60 < await redis.ttl(f"call:{booking['call_id']}") <= week
+    # Screened-call messages never drop below 30 days.
+    assert await redis.ttl(f"call:{screened['call_id']}") > 29 * 24 * 3600
+    assert await redis.ttl("calls:user:u1") > 29 * 24 * 3600
