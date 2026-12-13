@@ -78,3 +78,20 @@ async def test_regulars_api_lists_and_forgets(client):
     assert (await client.get("/regulars", headers=headers)).json() == []
     assert (await client.delete("/regulars/haircut", headers=headers)).status_code == 404
     assert (await client.get("/regulars")).status_code == 401
+
+
+async def test_planner_is_told_about_regulars(client, monkeypatch):
+    import app.agents.planner as planner
+
+    calls = []
+
+    async def fake(system, user, **_):
+        calls.append(user)
+        return {"goal": "x", "steps": []}
+    monkeypatch.setattr(planner, "complete_json", fake)
+    user, _ = await make_user(client)
+    await _book(user["id"], "High Altitude Barbershop", time="10am")
+
+    await planner.plan_task("book my usual haircut", user["id"])
+    assert '"haircut": "High Altitude Barbershop, usually 10am"' in calls[0]
+    assert "use_regular" in planner.PLANNER_PROMPT
