@@ -37,16 +37,27 @@ function greeting() {
 
 function ApiStatus() {
   const [online, setOnline] = useState(null)
+  const [worker, setWorker] = useState(null)
   useEffect(() => {
-    const check = () => checkHealth().then((h) => setOnline(h.status === 'ok')).catch(() => setOnline(false))
+    const check = () => checkHealth()
+      .then((h) => { setOnline(h.status === 'ok'); setWorker(h.worker ?? null) })
+      .catch(() => setOnline(false))
     check()
     const timer = setInterval(check, 15000)
     return () => clearInterval(timer)
   }, [])
-  if (online !== false) return null
+  if (online === false) {
+    return (
+      <p role="status" className="rounded-xl border border-bad/30 bg-bad/5 px-4 py-2 text-sm text-ink-200">
+        Can't reach the Jarvis server, check that it's running.
+      </p>
+    )
+  }
+  if (worker !== false) return null
   return (
-    <p role="status" className="rounded-xl border border-bad/30 bg-bad/5 px-4 py-2 text-sm text-ink-200">
-      Can't reach the Jarvis server, check that it's running.
+    <p role="status" className="rounded-xl border border-warn/30 bg-warn/5 px-4 py-2 text-sm text-ink-200">
+      The background worker isn't running. Requests still work, but morning briefings and repeat bookings are
+      paused until it's back (<code className="text-xs">docker compose up -d worker</code>).
     </p>
   )
 }
