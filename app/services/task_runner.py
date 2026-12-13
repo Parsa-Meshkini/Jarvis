@@ -152,7 +152,8 @@ async def finish_call(task_id: str | None, step_position: int | None = None, *, 
     """Record how a call ended on the task that started it.
 
     `outcome` replaces the call step's output (status, message, booked_time/answer…).
-    A deferred add_to_calendar step is resolved with `calendar_output`, or skipped.
+    A deferred add_to_calendar step is resolved with `calendar_output`, or skipped. In a day plan
+    only the calendar step for the same stop as the call is resolved.
     """
     if not task_id:
         return
@@ -160,16 +161,21 @@ async def finish_call(task_id: str | None, step_position: int | None = None, *, 
         task = await _load(db, task_id)
         if task is None:
             return
+        call_step = next((s for s in task.steps if s.position == step_position), None)
+        stop = json.loads(call_step.output or "{}").get("stop") if call_step else None
         for step in task.steps:
             if step.position == step_position:
                 step.output = json.dumps({**json.loads(step.output or "{}"), **outcome}, default=str)
                 step.status = "failed" if outcome.get("status") in ("not_booked", "error", "failed") else "completed"
-            elif step.step_name == "add_to_calendar" and step.status == "deferred":
+            elif (step.step_name == "add_to_calendar" and step.status == "deferred"
+                  and json.loads(step.output or "{}").get("stop") == stop):
+                tag = {"stop": stop} if stop else {}
                 if calendar_output is None:
                     step.status = "skipped"
-                    step.output = json.dumps({"status": "skipped", "message": "Nothing was booked, so nothing to add"})
+                    step.output = json.dumps({"status": "skipped", "message": "Nothing was booked, so nothing to add",
+                                              **tag})
                 else:
                     step.status = "failed" if calendar_output.get("status") == "error" else "completed"
-                    step.output = json.dumps(calendar_output, default=str)
+                    step.output = json.dumps({**calendar_output, **tag}, default=str)
         _refresh_outcome(task)
         await db.commit()

@@ -3,11 +3,16 @@ from datetime import time
 import httpx
 import pytest
 import respx
+import twilio.rest
 
+from app.agents.executor import execute_plan
 from app.core.config import settings
+from app.services.task_runner import finish_call
 from app.tools import day_planner
 from app.tools.day_planner import plan_day, stop_window
 from app.tools.travel import ROUTE_MATRIX, estimate, travel_matrix, travel_mode
+from tests.test_tasks import fake_llm, run_command  # noqa: F401  (fixture)
+from tests.test_tools import FakeTwilio
 
 QUEEN = {"address": "1 Queen St W, Toronto", "location": {"lat": 43.6525, "lng": -79.3817}}
 KING = {"address": "200 King St W, Toronto", "location": {"lat": 43.6466, "lng": -79.3871}}
@@ -146,3 +151,94 @@ async def test_plan_day_works_around_the_calendar(monkeypatch):
 async def test_plan_day_needs_stops():
     out = await plan_day({"date": SATURDAY, "stops": []})
     assert out["status"] == "error"
+
+
+# ── running a day plan ────────────────────────────────────────────────────────
+
+DAY_PLAN = {
+    "goal": "Plan Saturday: haircut, lunch nearby, dry cleaning",
+    "steps": [
+        {"tool": "plan_day", "reason": "build the itinerary",
+         "params": {"date": SATURDAY, "location": "Toronto", "stops": STOPS}},
+        {"tool": "call_business", "reason": "book the haircut", "params": {"stop": "haircut", "service": "haircut"}},
+        {"tool": "add_to_calendar", "reason": "save it", "params": {"stop": "haircut", "title": "Haircut"}},
+        {"tool": "call_business", "reason": "book lunch",
+         "params": {"stop": "lunch", "service": "table", "party_size": 2}},
+        {"tool": "add_to_calendar", "reason": "save it", "params": {"stop": "Lunch", "title": "Lunch"}},
+    ],
+}
+
+
+async def test_each_stop_books_its_own_slot():
+    result = await execute_plan(DAY_PLAN, user_id=None)
+    assert result["status"] == "completed"
+    plan, haircut, haircut_cal, lunch, lunch_cal = (r["output"] for r in result["results"])
+    assert haircut["business"] == "Sample Barber Co." and haircut["stop"] == "haircut"
+    assert "book a haircut on Sat Dec 19, 10:30am" in haircut["message"]
+    assert lunch["business"] == "Sample Lunch Co."
+    assert "reserve a table for 2 on Sat Dec 19, 11:30am" in lunch["message"]
+    assert haircut_cal["title"] == "Haircut at Sample Barber Co." and "T10:30" in haircut_cal["start"]
+    assert lunch_cal["title"] == "Lunch at Sample Lunch Co." and "T11:30" in lunch_cal["start"]
+    assert result["summary"].startswith("Planned 3 stops on Sat Dec 19")
+    # Each stop keeps its own call outcome.
+    assert result["facts"]["legs"]["haircut"]["call_status"] == "booked"
+    assert "call_status" not in result["facts"]
+
+
+async def test_unknown_stop_is_reported():
+    plan = {"steps": [DAY_PLAN["steps"][0],
+                      {"tool": "call_business", "params": {"stop": "dentist", "service": "cleaning"}}]}
+    result = await execute_plan(plan, user_id=None)
+    assert result["results"][1]["status"] == "failed"
+    assert "no stop called 'dentist'" in result["results"][1]["output"]["message"]
+
+
+async def test_stop_that_doesnt_fit_is_not_called(monkeypatch):
+    async def calendar(params):
+        return {"status": "success", "busy_slots": [
+            {"title": "Brunch", "start": f"{SATURDAY}T08:00:00-05:00", "end": f"{SATURDAY}T14:00:00-05:00"}]}
+    monkeypatch.setattr(day_planner, "check_calendar", calendar)
+    result = await execute_plan(DAY_PLAN, user_id=None)
+    statuses = [r["status"] for r in result["results"]]
+    assert statuses == ["completed", "skipped", "skipped", "skipped", "skipped"]
+    assert "doesn't fit the day" in result["results"][1]["output"]["message"]
+
+
+async def test_day_plan_asks_before_each_call_and_keeps_calendars_apart(client, user, fake_llm, monkeypatch):
+    monkeypatch.setattr(settings, "TWILIO_ACCOUNT_SID", "AC1")
+    monkeypatch.setattr(settings, "TWILIO_AUTH_TOKEN", "token")
+    monkeypatch.setattr(settings, "TWILIO_PHONE_NUMBER", "+15550001111")
+    monkeypatch.setattr(settings, "TEST_BUSINESS_PHONE", "+15559998888")
+    monkeypatch.setattr(twilio.rest, "Client", FakeTwilio)
+    FakeTwilio.placed = []
+
+    fake_llm(DAY_PLAN)
+    _, headers = user
+    task = await run_command(client, headers, "Saturday: haircut in the morning, lunch nearby, dry cleaning before 5")
+    get = lambda: client.get(f"/tasks/{task['task_id']}", headers=headers)  # noqa: E731
+
+    assert task["status"] == "awaiting_approval" and FakeTwilio.placed == []
+    assert task["steps"][1]["output"]["message"] == "Call Sample Barber Co. to book a haircut on Sat Dec 19, 10:30am"
+
+    await client.post(f"/tasks/{task['task_id']}/approve", headers=headers)
+    task = (await get()).json()
+    # The haircut call is out, and the lunch call waits for its own OK.
+    assert len(FakeTwilio.placed) == 1
+    assert [s["status"] for s in task["steps"]] == ["completed", "completed", "deferred", "awaiting_approval", "pending"]
+    assert task["steps"][3]["output"]["message"] == "Call Sample Lunch Co. to reserve a table for 2 on Sat Dec 19, 11:30am"
+
+    await client.post(f"/tasks/{task['task_id']}/approve", headers=headers)
+    task = (await get()).json()
+    assert len(FakeTwilio.placed) == 2
+    assert [s["status"] for s in task["steps"]] == ["completed", "completed", "deferred", "completed", "deferred"]
+
+    # Lunch is booked first: only lunch's calendar step is resolved.
+    await finish_call(task["task_id"], 3, outcome={"status": "booked", "booked_time": "11:30am"},
+                      calendar_output={"status": "created", "title": "Lunch at Sample Lunch Co."})
+    task = (await get()).json()
+    assert [s["status"] for s in task["steps"]] == ["completed", "completed", "deferred", "completed", "completed"]
+    assert task["steps"][4]["output"]["stop"] == "lunch"
+
+    await finish_call(task["task_id"], 1, outcome={"status": "not_booked", "message": "They're fully booked"})
+    task = (await get()).json()
+    assert [s["status"] for s in task["steps"]] == ["completed", "failed", "skipped", "completed", "completed"]

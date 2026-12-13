@@ -5,6 +5,10 @@ the task runner resumes it from that step once the user approves.
 
 When the user has a regular for the service being booked, that business is
 called first and anything search_places finds becomes a fallback.
+
+A day plan (plan_day) books several places. Its itinerary is kept as one set
+of facts per stop ("legs"), and a step with a `stop` param sees that stop's
+business and time slot instead of the shared facts.
 """
 import logging
 from collections.abc import Awaitable, Callable
@@ -13,6 +17,7 @@ from typing import Any
 from app.core.config import settings
 from app.services.bookings import find_regular
 from app.tools.calendar_tool import add_to_calendar, check_calendar
+from app.tools.day_planner import plan_day
 from app.tools.calling import (
     CALL_TOOLS, RESERVATION_WORDS, ask_business, call_business, cancel_booking, check_stock, get_quotes, preview,
     reschedule_booking,
@@ -31,6 +36,7 @@ TOOLS: dict[str, Callable[[dict], Awaitable[dict]]] = {
     "reschedule_booking": reschedule_booking,
     "cancel_booking":     cancel_booking,
     "add_to_calendar":    add_to_calendar,
+    "plan_day":           plan_day,
 }
 
 # Names older prompts produced.
@@ -108,6 +114,10 @@ def _with_regular_time(tool: str, params: dict, regular: dict | None) -> dict:
 
 def _gate(tool: str, facts: dict) -> dict | None:
     """Returns an output that replaces running `tool`, when earlier steps make it pointless."""
+    if facts.get("fits") is False and tool in CALL_TOOLS:
+        return {"status": "skipped", "message": "This stop doesn't fit the day, so Jarvis didn't call"}
+    if facts.get("fits") is False and tool == "add_to_calendar":
+        return {"status": "skipped", "message": "This stop doesn't fit the day, so nothing to add"}
     if tool == "call_business" and (facts.get("regular") or {}).get("missing") and not facts.get("business_name"):
         what = facts["regular"]["missing"]
         return {"status": "skipped",
@@ -123,8 +133,36 @@ def _gate(tool: str, facts: dict) -> dict | None:
     return None
 
 
+# The facts each itinerary stop hands to its call_business / add_to_calendar steps.
+LEG_FACTS = ("business_name", "phone_number", "address", "alternatives", "date", "time", "service",
+             "party_size", "notes", "duration_minutes", "fits")
+
+
+def _stop_key(step: dict) -> str | None:
+    stop = (step.get("params") or {}).get("stop")
+    return str(stop).strip().lower() if stop not in (None, "") else None
+
+
+def _leg(key: str, facts: dict) -> dict | None:
+    legs = facts.get("legs") or {}
+    if key in legs:
+        return legs[key]
+    # The planner sometimes words the label a little differently ("dry cleaning" / "dry cleaning pickup").
+    close = [k for k in legs if key in k or k in key]
+    return legs[close[0]] if len(close) == 1 else None
+
+
 def _learn(tool: str, output: dict, facts: dict) -> None:
-    if tool == "search_places":
+    if tool == "plan_day":
+        facts["legs"] = {
+            leg["stop"].lower(): {
+                "searched": True,
+                **{k: v for k, v in {**leg, "business_name": leg.get("name"), "time": leg.get("start")}.items()
+                   if k in LEG_FACTS},
+            }
+            for leg in output.get("itinerary") or []
+        }
+    elif tool == "search_places":
         facts["searched"] = True
         results = output.get("results") or []
         regular = facts.get("regular")
@@ -171,6 +209,8 @@ def summarize(results: list[dict]) -> str:
             parts.append(out.get("message") or "")
         elif tool == "add_to_calendar":
             parts.append("Added to calendar" if status == "completed" else out.get("message", ""))
+        elif tool == "plan_day":
+            parts.append(out.get("message") or "")
     return " → ".join(p for p in parts if p)
 
 
@@ -200,26 +240,37 @@ async def execute_plan(
         tool = TOOLS.get(tool_name)
         logger.info("Step %d: %s", position + 1, tool_name)
 
+        # A step for one stop of a day plan reads from, and learns into, that stop's own facts.
+        stop = _stop_key(step)
+        leg = _leg(stop, facts) if stop else None
+        scope = leg if leg is not None else facts
+        known = {**facts, **leg} if leg is not None else facts
+
         # Facts learned from earlier steps beat the planner's guesses.
         params = {**_with_regular_time(tool_name, step.get("params", {}), facts.get("regular")),
-                  **{k: v for k, v in facts.items() if v is not None},
+                  **{k: v for k, v in known.items() if v is not None and k != "legs"},
                   "user_id": user_id, "task_id": task_id, "step_position": position}
 
         if tool is None:
             output = {"status": "error", "message": f"Unknown tool '{step['tool']}'"}
-        elif (gated := _gate(tool_name, facts)) is not None:
+        elif stop and leg is None and "legs" in facts:
+            output = {"status": "error", "message": f"There's no stop called '{step['params']['stop']}' in the day plan"}
+        elif (gated := _gate(tool_name, known)) is not None:
             output = gated
-            _learn(tool_name, output, facts)  # a skipped call means nothing to add to the calendar
+            _learn(tool_name, output, scope)  # a skipped call means nothing to add to the calendar
         elif _needs_approval(tool_name) and not (approved and position == start_at):
             output = await preview(tool_name, params)
-            _learn(tool_name, output, facts)
+            _learn(tool_name, output, scope)
         else:
             try:
                 output = await tool(params)
             except Exception as exc:
                 logger.exception("Tool %s failed", tool_name)
                 output = {"status": "error", "message": str(exc)}
-            _learn(tool_name, output, facts)
+            _learn(tool_name, output, scope)
+        if leg is not None:
+            # A call that ends later resolves this stop's calendar step, not another stop's.
+            output = {**output, "stop": stop}
 
         result = {"position": position, "tool": tool_name, "reason": step.get("reason", ""),
                   "status": step_status(output), "output": output}
