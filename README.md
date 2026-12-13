@@ -32,6 +32,9 @@ Jarvis:  ✓ Search places     High Altitude Barbershop · ★ 5.0
 - **Repeat bookings**, "every 4 weeks"; Jarvis prepares the next one and asks you first.
 - **Learns your regulars**, remembers where you booked each service and calls it first next time (other places stay as backups); "book my usual haircut" goes straight there at your usual time.
 - **Plan a day of errands**, "Saturday: haircut in the morning, then lunch nearby, then pick up dry cleaning before 5". Jarvis finds each place, fits the stops around your calendar with travel time between them, shows the day as a timeline, then calls to book the stops that need it (each call still asks you first).
+- **Hold for me**, "call Rogers support and wait on hold for me": Jarvis gets through the phone menu, waits on hold
+  (up to `MAX_HOLD_MINUTES`, default 30) and, once a real person answers, asks them to hold, calls you (the `phone`
+  saved in Memory) and connects you. Press 1 to join; if you don't, Jarvis thanks them and lets them go.
 
 **Talk like a person**, the conversation is written by the model from the whole call, so Jarvis reacts, corrects itself when misunderstood, and checks what it heard ("Sorry, did you say 3pm?"). Hard rules stay in code: it only uses facts you gave it, sticks to your time window, never books without a confirmed time, and ends the call when someone says goodbye. If a place can't help, it tries the next one.
 
@@ -142,7 +145,7 @@ app/
   core/        settings, logging, Redis client, public-URL discovery
   models/      users, tasks, steps, bookings, preferences
   services/    task runner, call conversation (call_flow), call state, bookings, voices, LLM client
-  tools/       search, calendar, calling (book / ask / quote / reschedule / cancel), day planner + travel times, date & time parsing
+  tools/       search, calendar, calling (book / ask / quote / stock / reschedule / cancel / hold), day planner + travel times, date & time parsing
   workers/     background worker + daily repeat-booking job
 frontend/      React + Vite + Tailwind dashboard; public/brand has the logo and its alternatives
 tests/         pytest suite
@@ -169,7 +172,10 @@ scripts/       Twilio helpers
 
 ## Known limitations
 
-- Calls are made one at a time; long hold queues and phone menus ("press 1 for…") aren't handled yet.
+- Calls are made one at a time.
+- Hold for me needs the company's support number: give it in the request, or Jarvis searches Google Maps for it,
+  which sometimes finds a store rather than the support line. Menus that need account details are skipped where
+  possible; Jarvis never makes them up.
 - Speech recognition on calls can mishear, Jarvis checks unclear answers, but always review the transcript.
 - The name "JARVIS" belongs to Marvel. Fine for a personal project; a public launch would need its own name.
 
