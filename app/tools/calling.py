@@ -1,4 +1,4 @@
-"""Phone-call tools: book, ask a question, get quotes, check stock, reschedule, cancel, hold for me.
+"""Phone-call tools: book, ask a question, get quotes, check stock, reschedule, cancel, hold for me, lower my bill.
 
 Each tool prepares the call details, then either places a real Twilio call
 (the conversation runs in app/services/call_flow.py via webhooks) or, without
@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 RESERVATION_WORDS = {"table", "reservation", "dinner", "lunch", "brunch", "breakfast"}
 CALL_TOOLS = ("call_business", "ask_business", "get_quotes", "check_stock", "reschedule_booking", "cancel_booking",
-              "hold_for_me")
+              "hold_for_me", "lower_my_bill")
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -149,6 +149,21 @@ async def prepare(tool: str, params: dict) -> dict:
             "user_phone": user_phone, "alternatives": [],
         }
 
+    if tool == "lower_my_bill":
+        business = params.get("business_name") or params.get("name")
+        if not business:
+            return {"status": "skipped", "message": "No company was found to call"}
+        service = (params.get("service") or "").strip() or "monthly"
+        return {
+            **common, "purpose": "bills", "business_name": business, "business_phone": params.get("phone_number"),
+            "address": params.get("address"), "service": service,
+            "current_bill": (str(params.get("current_bill") or "")).strip() or None,
+            "reason": f"Lower the {service} bill: reach billing, loyalty or retention (often under cancelling service)",
+            # Optional: only needed if they want to verify the account holder.
+            "user_phone": e164((await build_user_context(user_id)).get("phone")),
+            "alternatives": [], "offers": [],
+        }
+
     if tool in ("call_business", "ask_business"):
         business = params.get("business_name") or params.get("name")
         if not business:
@@ -218,6 +233,11 @@ def describe(call: dict) -> str:
         about = f" about “{call['reason']}”" if call.get("reason") else ""
         return (f"Call {business}{about}, get through their phone menu and wait on hold (up to "
                 f"{settings.MAX_HOLD_MINUTES} min), then call you at {call['user_phone']} when a person answers")
+    if purpose == "bills":
+        verify = (f", and call you at {call['user_phone']} to connect you if they need to verify the account"
+                  if call.get("user_phone") else "")
+        return (f"Call {business} about your {call['service']} bill, ask what offers they have to keep you and "
+                f"report back. Jarvis won't accept anything{verify}")
     if purpose == "inquire":
         return f"Call {business} and ask: “{call['question']}”"
     if purpose == "quote":
@@ -314,6 +334,11 @@ async def place_call(**fields) -> dict:
 async def _simulate(call: dict) -> dict:
     business, purpose = call["business_name"], call["purpose"]
     base = {"simulated": True, "business": business}
+    if purpose == "bills":
+        offer = {"price": "$55/month", "term": "12 months", "conditions": "simulated"}
+        return {**base, "status": "offered", "offers": [offer],
+                "message": f"Simulated: {business} will drop it to $55/month for 12 months. "
+                           "Set Twilio keys to really call"}
     if purpose == "hold":
         return {**base, "status": "connected",
                 "message": f"Simulated: Jarvis would wait on hold with {business} and call you at "
@@ -387,3 +412,7 @@ async def cancel_booking(params: dict) -> dict:
 
 async def hold_for_me(params: dict) -> dict:
     return await _run("hold_for_me", params)
+
+
+async def lower_my_bill(params: dict) -> dict:
+    return await _run("lower_my_bill", params)

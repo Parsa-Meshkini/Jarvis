@@ -20,7 +20,7 @@ from app.tools.calendar_tool import add_to_calendar, check_calendar
 from app.tools.day_planner import plan_day
 from app.tools.calling import (
     CALL_TOOLS, RESERVATION_WORDS, ask_business, call_business, cancel_booking, check_stock, get_quotes, hold_for_me,
-    preview, reschedule_booking,
+    lower_my_bill, preview, reschedule_booking,
 )
 from app.tools.search_tool import search_places
 
@@ -36,6 +36,7 @@ TOOLS: dict[str, Callable[[dict], Awaitable[dict]]] = {
     "reschedule_booking": reschedule_booking,
     "cancel_booking":     cancel_booking,
     "hold_for_me":        hold_for_me,
+    "lower_my_bill":      lower_my_bill,
     "add_to_calendar":    add_to_calendar,
     "plan_day":           plan_day,
 }
@@ -124,7 +125,8 @@ def _gate(tool: str, facts: dict) -> dict | None:
         what = facts["regular"]["missing"]
         return {"status": "skipped",
                 "message": f"I don't know your usual place for {what} yet, ask me to find one and I'll remember it"}
-    calls_a_found_place = tool in ("call_business", "ask_business", "get_quotes", "check_stock", "hold_for_me")
+    calls_a_found_place = tool in ("call_business", "ask_business", "get_quotes", "check_stock", "hold_for_me",
+                                   "lower_my_bill")
     if calls_a_found_place and facts.get("searched") and not facts.get("business_name"):
         return {"status": "skipped", "message": "No business was found to call"}
     if tool == "add_to_calendar" and "call_status" in facts:
@@ -207,7 +209,7 @@ def summarize(results: list[dict]) -> str:
         elif tool == "ask_business" and out.get("answer"):
             parts.append(f"{out.get('business')}: “{out['answer']}”")
         elif tool in ("call_business", "reschedule_booking", "cancel_booking", "ask_business", "get_quotes",
-                      "check_stock", "hold_for_me"):
+                      "check_stock", "hold_for_me", "lower_my_bill"):
             parts.append(out.get("message") or "")
         elif tool == "add_to_calendar":
             parts.append("Added to calendar" if status == "completed" else out.get("message", ""))

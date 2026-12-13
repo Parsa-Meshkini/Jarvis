@@ -3,6 +3,8 @@
 Outbound call:   /voice/outbound → /voice/booking-respond (loop) → hang up
 Hold for me:     /voice/outbound → /voice/hold-respond (loop) → conference,
                  then the user's leg: /voice/hold-connect → /voice/hold-accept
+Lower my bill:   /voice/outbound → /voice/hold-respond (loop) → /voice/booking-respond (loop),
+                 and the same conference if the agent needs the account holder
 Inbound call:    /voice/incoming → /voice/inbound-respond (loop)
 Call progress:   /voice/status-callback
 
@@ -23,7 +25,7 @@ from app.agents.memory import build_user_context, find_user_by_phone
 from app.agents.prompts import INBOUND_PROMPT
 from app.core.config import settings
 from app.core.public_url import get_public_url
-from app.services import call_flow, hold_flow, voice_calls, voices
+from app.services import bill_flow, call_flow, hold_flow, voice_calls, voices
 from app.services.auth_service import get_current_user
 from app.services.llm_service import LLMError, complete_chat
 
@@ -164,12 +166,17 @@ async def booking_respond(cid: str, background: BackgroundTasks, form: dict = De
         return await _speak_and_listen("Sorry, I didn't catch that, could you say it again?", action, call.get("voice"))
 
     call = await voice_calls.append_turn(cid, "user", heard)
-    reply, patch, final_status = await call_flow.respond(call, heard)
-    if not final_status and len(call["transcript"]) >= settings.MAX_CALL_TURNS * 2:
+    respond = bill_flow.negotiate if call.get("purpose") == "bills" else call_flow.respond
+    reply, patch, final_status = await respond(call, heard)
+    if not final_status and len(call["transcript"]) - call.get("talk_from", 0) >= settings.MAX_CALL_TURNS * 2:
         reply, final_status = "Thanks for your time, I'll follow up later. Goodbye!", "ended"
 
     call = await voice_calls.update_call(cid, silences=0, **patch)
     await voice_calls.append_turn(cid, "assistant", reply)
+    if final_status == "transfer":
+        # The agent needs the account holder: same warm transfer as hold for me.
+        background.add_task(hold_flow.call_user, call)
+        return await _hold_twiml(cid, hold_flow.Move("transfer", text=reply), call.get("voice"))
     if final_status:
         call = await voice_calls.update_call(cid, status=final_status)
         background.add_task(call_flow.finish, call, final_status)
@@ -208,6 +215,8 @@ async def _hold_twiml(cid: str, move: hold_flow.Move, voice: str | None = None) 
     if move.kind == "end":
         twiml.hangup()
         return Response(str(twiml), media_type="application/xml")
+    if move.kind == "talk":
+        return await _speak_and_listen(move.text, f"/voice/booking-respond?cid={cid}", voice)
     if move.kind == "transfer":
         await _say(twiml, move.text, public_url, voice)
         dial = Dial()

@@ -35,6 +35,9 @@ Jarvis:  ✓ Search places     High Altitude Barbershop · ★ 5.0
 - **Hold for me**, "call Rogers support and wait on hold for me": Jarvis gets through the phone menu, waits on hold
   (up to `MAX_HOLD_MINUTES`, default 30) and, once a real person answers, asks them to hold, calls you (the `phone`
   saved in Memory) and connects you. Press 1 to join; if you don't, Jarvis thanks them and lets them go.
+- **Lower my bill**, "call my internet provider and ask for a better deal": same menu and hold handling, then Jarvis
+  asks what they'll offer to keep you, records each offer (price, length, conditions) and reports back. It never
+  accepts anything, and if they need to verify the account it connects you instead of making details up.
 
 **Talk like a person**, the conversation is written by the model from the whole call, so Jarvis reacts, corrects itself when misunderstood, and checks what it heard ("Sorry, did you say 3pm?"). Hard rules stay in code: it only uses facts you gave it, sticks to your time window, never books without a confirmed time, and ends the call when someone says goodbye. If a place can't help, it tries the next one.
 
@@ -145,7 +148,7 @@ app/
   core/        settings, logging, Redis client, public-URL discovery
   models/      users, tasks, steps, bookings, preferences
   services/    task runner, call conversation (call_flow), call state, bookings, voices, LLM client
-  tools/       search, calendar, calling (book / ask / quote / stock / reschedule / cancel / hold), day planner + travel times, date & time parsing
+  tools/       search, calendar, calling (book / ask / quote / stock / reschedule / cancel / hold / bills), day planner + travel times, date & time parsing
   workers/     background worker + daily repeat-booking job
 frontend/      React + Vite + Tailwind dashboard; public/brand has the logo and its alternatives
 tests/         pytest suite

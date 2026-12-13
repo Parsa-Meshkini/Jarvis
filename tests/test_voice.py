@@ -6,6 +6,7 @@ from twilio.request_validator import RequestValidator
 
 import app.agents.planner as planner
 import app.api.voice as voice
+import app.services.bill_flow as bill_flow
 import app.services.call_flow as call_flow
 import app.services.hold_flow as hold_flow
 from app.core.config import settings
@@ -40,6 +41,7 @@ def extractor(monkeypatch):
         return queue.pop(0)
     monkeypatch.setattr(call_flow, "complete_json", fake)
     monkeypatch.setattr(hold_flow, "complete_json", fake)
+    monkeypatch.setattr(bill_flow, "complete_json", fake)
     return queue
 
 

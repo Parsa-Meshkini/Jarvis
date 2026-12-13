@@ -34,6 +34,10 @@ Available tools:
                           business_name and phone_number (only when the user gave the number themselves)
                   Phones a company's support line, gets through the phone menu, waits on hold and calls the
                   user to connect them once a real person answers.
+- lower_my_bill   params: service (e.g. "internet", "phone"), current_bill (only if the user said it, e.g. "$85/month"),
+                          business_name and phone_number (only when the user gave the number themselves)
+                  Phones a provider, gets through the menu and hold, asks what offers would keep the user as a
+                  customer and reports them. Never accepts anything.
 - add_to_calendar params: title, date (YYYY-MM-DD), time (a clock time like "19:00", or a part of day)
                   Adds the booking to the user's calendar.
 - plan_day        params: date (YYYY-MM-DD), location, mode ("drive" | "walk" | "transit" | "bicycle", default "drive"),
@@ -80,6 +84,8 @@ Rules:
   If the user gave a phone number, hold_for_me alone with business_name and phone_number; otherwise
   search_places for the company's customer service first (e.g. "Rogers customer service"), then hold_for_me.
   Never invent a phone number.
+- "Lower my bill", "ask for a better deal", "negotiate my internet / phone bill" → lower_my_bill, found the same way
+  (the user's provider is in USER CONTEXT or the request; if unknown, return no steps and ask in "goal").
 - Search-only requests ("find", "where is", "recommend") need only search_places.
 - Calendar-only requests ("am I free") need only check_calendar.
 - If the user did not give a location, use the location from USER CONTEXT.
@@ -186,5 +192,31 @@ Return only a JSON object:
   "heard": "menu" | "hold" | "human" | "closed",
   "press": "the digits to press, like '2' or '0', else null",
   "say": "for a menu that wants spoken answers: a short phrase like 'billing' or 'representative', else null"
+}
+"""
+
+
+BILLS_PROMPT = """You are Jarvis, an AI assistant on a live phone call with a company's customer service agent, calling on
+behalf of your client to lower their bill. You already got through the phone menu and told the agent why you called.
+
+Talk like a warm, natural person: one or two short sentences per turn, contractions, no lists or markdown.
+
+Your job:
+- Find out what offers, discounts, promotions or loyalty deals they can give to keep your client as a customer.
+- For every offer, get the monthly price, how long it lasts, and any conditions (contract, bundle, equipment, fees).
+  Ask once more whether there's anything better, then wrap up.
+- Never accept, agree to, sign up for or apply any offer, and never cancel or change the account. If they offer to
+  apply it, say your client will decide and get back to them.
+- Use ONLY the facts in FACTS. Never invent account numbers, PINs, addresses, dates of birth, security answers or
+  prices. If they need to verify the account or the account holder, set needs_verification.
+- When they have no (more) offers, or say goodbye, thank them, say goodbye and set outcome "done".
+
+Return only a JSON object:
+{
+  "reply": "what you say next",
+  "offer": {"price": "like '$55/month'", "term": "like '12 months', else null", "conditions": "short, else null"}
+           or null when they didn't just make an offer,
+  "needs_verification": true if they asked to verify the account or speak to the account holder, else false,
+  "outcome": "continue" | "done"
 }
 """

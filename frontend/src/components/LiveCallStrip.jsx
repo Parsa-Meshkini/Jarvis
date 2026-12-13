@@ -6,7 +6,7 @@ import SignalMark from './SignalMark'
 
 const VERB = {
   book: 'Booking with', inquire: 'Asking', cancel: 'Cancelling with', reschedule: 'Rescheduling with',
-  stock: 'Checking stock with', hold: 'Getting you a person at',
+  stock: 'Checking stock with', hold: 'Getting you a person at', bills: 'Asking for a better deal from',
 }
 
 /** Shown on every screen while Jarvis is on the phone. */

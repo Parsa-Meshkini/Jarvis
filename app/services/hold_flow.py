@@ -1,5 +1,8 @@
 """"Hold for me": get through a company's phone menu, wait on hold, then hand over to the user.
 
+Also the first half of "lower my bill" (purpose "bills"): once a person answers,
+app/services/bill_flow.py takes over the conversation instead of transferring.
+
 The company leg listens in a loop (/voice/hold-respond). Each time the line says
 something Jarvis decides what it was:
 
@@ -29,7 +32,7 @@ from app.services.llm_service import LLMError, complete_json
 
 logger = logging.getLogger(__name__)
 
-HOLD_PURPOSES = ("hold",)
+HOLD_PURPOSES = ("hold", "bills")
 POLLY_VOICE = "Polly.Joanna-Neural"
 
 # Recorded while waiting: no need to ask the model.
@@ -133,6 +136,13 @@ def on_human(call: dict, patch: dict) -> tuple[Move, dict]:
     """A real person is on the line."""
     patch.update(human_at=_now().isoformat())
     client = _client(call)
+    if call.get("purpose") == "bills":
+        from app.services import bill_flow
+        # Turn limits and the model only look at the conversation from here on, not the menu.
+        # (The greeting just heard is added to the transcript before Jarvis's opening.)
+        greeting = 1 if patch.get("heard_lines") else 0
+        patch.update(status="in-progress", talk_from=len(call.get("transcript") or []) + greeting)
+        return Move("talk", text=bill_flow.opening(call, client)), patch
     patch["status"] = "transferring"
     return Move("transfer", text=(
         f"Hi, thanks for picking up! I'm Jarvis, an AI assistant calling for my client{', ' + client if client else ''}. "
@@ -270,6 +280,10 @@ async def call_user(call: dict) -> None:
 async def finish(call: dict, final_status: str) -> None:
     """Report how a hold call went on the task that started it."""
     business = call.get("business_name") or "the company"
+    from app.services import bill_flow, call_flow
+    if call.get("purpose") == "bills" and (outcome := await bill_flow.finish(call, final_status)):
+        await call_flow.finish_call(call.get("task_id"), call.get("step_position"), outcome=outcome)
+        return
     if call.get("transferred"):
         outcome = {"status": "connected",
                    "message": f"Connected you with a person at {business} after {waited(call)} on hold"}
@@ -282,5 +296,4 @@ async def finish(call: dict, final_status: str) -> None:
             "stuck": f"Got stuck in {business}'s phone menu",
         }.get(final_status, f"The call with {business} ended before a person answered")
         outcome = {"status": "failed", "message": message}
-    from app.services import call_flow
     await call_flow.finish_call(call.get("task_id"), call.get("step_position"), outcome=outcome)
