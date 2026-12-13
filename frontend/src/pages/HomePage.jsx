@@ -1,5 +1,5 @@
 import { ArrowRight, Brain, CalendarCheck, Check, History, MapPin, Phone, Sparkles } from 'lucide-react'
-import { Suspense, lazy, useCallback, useEffect, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import Logo from '../components/Logo'
 import useAuthStore from '../store/authStore'
@@ -38,11 +38,12 @@ const FEATURES = [
   { icon: History, title: 'Shows its work', text: 'Every task keeps a step-by-step record of what Jarvis did and found.' },
 ]
 
-function Terminal({ scenario, onDone }) {
+/** Types one example out and plays its steps. Remounted per example (keyed), so each starts clean. */
+function Terminal({ scenario, playing, onDone }) {
   const [typed, setTyped] = useState(0)
   const [shown, setShown] = useState(0)
-  useEffect(() => { setTyped(0); setShown(0) }, [scenario.id])
   useEffect(() => {
+    if (!playing) return undefined // paused while the section is off screen
     if (typed < scenario.request.length) {
       const t = setTimeout(() => setTyped(typed + 1), 32)
       return () => clearTimeout(t)
@@ -53,7 +54,7 @@ function Terminal({ scenario, onDone }) {
     }
     const t = setTimeout(onDone, 2600) // linger on the result, then move to the next example
     return () => clearTimeout(t)
-  }, [typed, shown, scenario, onDone])
+  }, [typed, shown, scenario, playing, onDone])
 
   return (
     <div className="card w-full p-5 text-left font-mono text-[13px] shadow-2xl shadow-brand/10 sm:p-6" aria-live="polite">
@@ -77,11 +78,26 @@ function Terminal({ scenario, onDone }) {
   )
 }
 
-function Showcase() {
+export function Showcase() {
   const [index, setIndex] = useState(0)
+  const [visible, setVisible] = useState(false)
+  const section = useRef(null)
   const next = useCallback(() => setIndex((i) => (i + 1) % SCENARIOS.length), [])
+
+  // Only play while on screen: otherwise the examples run on during the long scroll
+  // story above, and the first one you see is already Reserve or later.
+  useEffect(() => {
+    if (!section.current || typeof IntersectionObserver === 'undefined') {
+      setVisible(true)
+      return undefined
+    }
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting), { threshold: 0.35 })
+    observer.observe(section.current)
+    return () => observer.disconnect()
+  }, [])
+
   return (
-    <section className="relative mx-auto max-w-4xl px-4 py-24 sm:px-6" aria-labelledby="showcase">
+    <section ref={section} className="relative mx-auto max-w-4xl px-4 py-24 sm:px-6" aria-labelledby="showcase">
       <h2 id="showcase" className="text-center font-display text-3xl font-bold text-ink-100 sm:text-4xl">One sentence. Any errand.</h2>
       <p className="mx-auto mt-3 max-w-xl text-center text-ink-300">Jarvis books, reserves, compares, asks and reschedules, here’s what each looks like.</p>
       <div role="tablist" aria-label="Examples" className="mt-8 flex flex-wrap justify-center gap-2">
@@ -93,7 +109,7 @@ function Showcase() {
           </button>
         ))}
       </div>
-      <div className="mx-auto mt-6 max-w-2xl" role="tabpanel"><Terminal scenario={SCENARIOS[index]} onDone={next} /></div>
+      <div className="mx-auto mt-6 max-w-2xl" role="tabpanel"><Terminal key={SCENARIOS[index].id} scenario={SCENARIOS[index]} playing={visible} onDone={next} /></div>
     </section>
   )
 }
@@ -121,32 +137,32 @@ export default function HomePage() {
       </nav>
 
       <main>
-        <header className="relative mx-auto flex min-h-[calc(100dvh-5rem)] max-w-6xl flex-col justify-center px-4 pb-10 pt-6 sm:px-6">
-          <div className="grid items-center gap-4 lg:grid-cols-[1.05fr_1fr] lg:gap-6">
+        <header className="relative mx-auto flex min-h-[calc(100dvh-5rem)] max-w-6xl flex-col justify-center px-4 pb-10 pt-2 sm:px-6 lg:pt-6">
+          <div className="grid items-center gap-2 sm:gap-4 lg:grid-cols-[1.05fr_1fr] lg:gap-8">
             {/* The 3D entrance: above the headline on phones, beside it on desktop */}
-            <div className="relative mx-auto aspect-square w-full max-w-[15rem] sm:max-w-[22rem] lg:order-2 lg:max-w-[30rem]">
+            <div className="relative mx-auto aspect-square w-full max-w-[11rem] sm:max-w-[16rem] lg:order-2 lg:max-w-[28rem] xl:max-w-[30rem]">
               <div aria-hidden className="absolute inset-[18%] rounded-full bg-brand/25 blur-[80px]" />
               <Suspense fallback={null}>
                 <JarvisOrb className="absolute inset-0" />
               </Suspense>
             </div>
             <div className="text-center lg:order-1 lg:text-left">
-              <p className="chip animate-fade-up">
+              <p className="chip animate-fade-up text-xs sm:text-sm">
                 <span className="h-1.5 w-1.5 rounded-full bg-ok" /> Your errands, handled from one sentence
               </p>
-              <h1 className="mt-6 animate-fade-up font-display text-4xl font-extrabold leading-[1.05] tracking-tight text-ink-100 sm:text-6xl lg:text-5xl xl:text-[3.4rem]">
+              <h1 className="mt-5 animate-fade-up font-display text-[2.1rem] font-extrabold leading-[1.05] tracking-tight text-ink-100 sm:mt-6 sm:text-5xl xl:text-[3.4rem]">
                 The assistant that <span className="text-gradient">picks up the phone</span> for you
               </h1>
-              <p className="mx-auto mt-6 max-w-xl animate-fade-up text-lg text-ink-300 lg:mx-0">
+              <p className="mx-auto mt-5 max-w-xl animate-fade-up text-base text-ink-300 sm:mt-6 sm:text-lg lg:mx-0">
                 Tell Jarvis what you need. It finds the right place, checks your calendar, calls to book, and saves it, while you get on with your day.
               </p>
-              <div className="mt-9 flex animate-fade-up flex-wrap justify-center gap-3 lg:justify-start">
+              <div className="mt-7 flex animate-fade-up flex-wrap justify-center gap-3 sm:mt-9 lg:justify-start">
                 <Link to={cta} className="btn-primary px-6 py-3 text-[15px]">
                   {signedIn ? 'Open dashboard' : 'Try Jarvis'} <ArrowRight size={16} />
                 </Link>
                 {!signedIn && <Link to="/login" className="btn-ghost px-6 py-3 text-[15px]">I have an account</Link>}
               </div>
-              <ul className="mt-8 flex animate-fade-up flex-wrap justify-center gap-2 lg:justify-start" aria-label="What Jarvis does">
+              <ul className="mt-6 flex animate-fade-up flex-wrap justify-center gap-2 sm:mt-8 lg:justify-start" aria-label="What Jarvis does">
                 {SCENARIOS.map((s) => <li key={s.id} className="chip">{s.label}</li>)}
               </ul>
             </div>
