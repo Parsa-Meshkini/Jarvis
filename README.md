@@ -42,7 +42,7 @@ Jarvis:  ✓ Search places     High Altitude Barbershop · ★ 5.0
 **Talk like a person**, the conversation is written by the model from the whole call, so Jarvis reacts, corrects itself when misunderstood, and checks what it heard ("Sorry, did you say 3pm?"). Hard rules stay in code: it only uses facts you gave it, sticks to your time window, never books without a confirmed time, and ends the call when someone says goodbye. If a place can't help, it tries the next one.
 
 **Stay in control**
-- An **approval card** before every real call, nothing is dialled without your tap.
+- An **approval card** before every real call, nothing is dialled without your tap. Got the day or time wrong? **Change it on the card** before approving, and Jarvis checks the new slot against your calendar.
 - **Hang up** any call Jarvis is making from the live call bar. Jarvis ends it and doesn't move on to the next place; results it already got (quotes, stock) are kept.
 - A **live transcript** of every call, plus a short summary afterwards, kept in the Calls tab for `CALL_HISTORY_DAYS` (default 30).
 - **Calling hours**, Jarvis only phones businesses between 8am and 9pm your time (`BUSINESS_CALL_HOURS`, blank for any time; test mode isn't affected). Approve a call at night and it's scheduled for when calling hours start, with a Don't call button until then. Places Google says are open are tried before ones that are closed.
@@ -53,11 +53,16 @@ Jarvis:  ✓ Search places     High Altitude Barbershop · ★ 5.0
 
 **Answer your phone**, give out your Twilio number and Jarvis screens it: anyone who isn't you hears that it's an AI assistant, gets asked who's calling and why, and leaves a message. Calls are tagged (appointment, delivery, business, personal, likely spam), spam gets a polite goodbye, and the Calls tab shows the caller, reason and message. Numbers you allow are put straight through to your phone, blocked numbers are rejected. A number that calls more than `SCREEN_CALLS_PER_HOUR` times an hour (default 5) is rejected too, so robocallers can't run up your bill.
 
-**Brief you in the morning** (opt-in), Jarvis phones you at the time you pick and reads today's bookings, your calendar and anything waiting for your OK. Reply with a change ("move my 3pm haircut to 5") and it becomes a task, which still asks before any call. Turn it on in Memory.
+**Brief you in the morning** (opt-in), Jarvis phones you at the time you pick and reads today's bookings (with your notes on them), your calendar, anything waiting for your OK and calls it'll make once businesses open. Reply with a change ("move my 3pm haircut to 5") and it becomes a task, which still asks before any call. Turn it on in Memory.
 
 **Subscribe in any calendar**, the Upcoming tab gives you a private `.ics` link for Apple Calendar, Outlook or Google ("From URL"). It lists your confirmed bookings with a reminder the hour before and updates as Jarvis books, moves or cancels things. Make a new link any time and the old one stops working.
 
-**Fit your day**, checks your Google Calendar before booking, adds confirmed bookings with free reminders, remembers your name, area and preferred times, and lets you pick Jarvis's voice. Type or speak commands.
+**Keep track**
+- **Notes on bookings**, "bring my insurance card", shown in Upcoming, the calendar feed and your Google Calendar event.
+- **Search your requests** and page back through older ones; **Try again** on anything that failed.
+- **Calls tab** with 30 days of history, filtered by Jarvis's calls or messages it took for you.
+
+**Fit your day**, checks your Google Calendar (and what Jarvis already booked) before booking, adds confirmed bookings with free reminders, remembers your name, area and preferred times, and lets you pick Jarvis's voice. Type or speak commands.
 
 ## How it works
 
