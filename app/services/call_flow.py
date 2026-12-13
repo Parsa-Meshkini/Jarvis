@@ -12,6 +12,7 @@ The model writes each reply from the whole conversation so Jarvis sounds like a 
 and can recover when it's misunderstood; it only gets the facts below, and the rules
 that matter (time window, never booking without a time, outcomes) are enforced in code.
 """
+import asyncio
 import json
 import logging
 import re
@@ -517,3 +518,28 @@ async def finish(call: dict, final_status: str) -> None:
                           outcome={"status": "not_booked" if purpose != "inquire" else "failed", "message": reason})
     except Exception:
         logger.exception("Finishing call %s failed", call["call_id"])
+
+
+async def stop_call(call: dict) -> dict:
+    """The user hung up from the dashboard: end the call and don't try anyone else."""
+    # Mark it first, so the status callback Twilio sends for the hang-up is ignored
+    # and finish() doesn't move on to the next business or quote.
+    call = await voice_calls.update_call(call["call_id"], status="stopped", finished=True) or call
+    sids = [sid for sid in (call.get("call_sid"), call.get("user_call_sid")) if sid]
+    if sids and settings.twilio_configured:
+        from twilio.rest import Client
+        client = Client(settings.TWILIO_ACCOUNT_SID, settings.TWILIO_AUTH_TOKEN)
+        for sid in sids:
+            try:
+                await asyncio.to_thread(lambda sid=sid: client.calls(sid).update(status="completed"))
+            except Exception as exc:  # already over, most likely
+                logger.warning("Could not hang up %s: %s", sid, exc)
+    await _summarise(call)
+
+    outcome = {"status": "stopped", "message": f"You hung up the call with {call.get('business_name') or 'the caller'}"}
+    if call.get("purpose") == "stock":
+        outcome["stores"] = sort_stores(call.get("quotes") or [])
+    elif call.get("purpose") == "quote":
+        outcome["quotes"] = call.get("quotes") or []
+    await finish_call(call.get("task_id"), call.get("step_position"), outcome=outcome)
+    return await voice_calls.get_call(call["call_id"]) or call

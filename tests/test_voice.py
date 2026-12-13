@@ -775,3 +775,54 @@ async def test_call_history_is_kept_for_configured_days(monkeypatch):
     # Screened-call messages never drop below 30 days.
     assert await redis.ttl(f"call:{screened['call_id']}") > 29 * 24 * 3600
     assert await redis.ttl("calls:user:u1") > 29 * 24 * 3600
+
+
+# ── Hanging up from the dashboard ─────────────────────────────────────────────
+
+async def test_hang_up_ends_the_call_and_does_not_try_the_next_place(client, signed, outcomes, twilio_calls):
+    user, headers = await make_user(client)
+    call = await voice_calls.create_call(
+        user_id=user["id"], purpose="book", business_name="Throne", service="haircut", status="in-progress",
+        call_sid="CA777", task_id="t1", step_position=1, attempt=1,
+        alternatives=[{"name": "Legacy Cuts", "phone_number": "+14165550199"}])
+
+    res = await client.post(f"/voice/calls/{call['call_id']}/hangup", headers=headers)
+    assert res.status_code == 200
+    assert res.json()["status"] == "stopped" and res.json()["active"] is False
+    assert twilio_calls.updated == [{"sid": "CA777", "status": "completed"}]
+    assert outcomes[0]["status"] == "stopped" and "You hung up the call with Throne" in outcomes[0]["message"]
+
+    # Twilio then reports the call completed: nothing else happens.
+    await signed(f"/voice/status-callback?cid={call['call_id']}", {"CallStatus": "completed"})
+    assert twilio_calls.placed == []
+    assert len(outcomes) == 1
+    assert (await client.post(f"/voice/calls/{call['call_id']}/hangup", headers=headers)).status_code == 409
+
+
+async def test_hang_up_keeps_stock_results_so_far(client, outcomes, twilio_calls):
+    user, headers = await make_user(client)
+    call = await voice_calls.create_call(
+        user_id=user["id"], purpose="stock", business_name="Store B", item="PS5", status="in-progress",
+        call_sid="CA8", task_id="t1", step_position=1,
+        quotes=[{"business": "Store A", "status": "answered", "in_stock": True}],
+        quote_queue=[{"name": "Store C"}])
+    assert (await client.post(f"/voice/calls/{call['call_id']}/hangup", headers=headers)).status_code == 200
+    assert outcomes[0]["stores"][0]["business"] == "Store A"
+    assert twilio_calls.placed == []
+
+
+async def test_hang_up_only_your_own_live_calls(client):
+    ada, ada_headers = await make_user(client)
+    _, grace_headers = await make_user(client, email="grace@example.com")
+    live = await voice_calls.create_call(user_id=ada["id"], business_name="Throne", status="in-progress")
+    done = await voice_calls.create_call(user_id=ada["id"], business_name="Throne", status="ended")
+    assert (await client.post(f"/voice/calls/{live['call_id']}/hangup", headers=grace_headers)).status_code == 404
+    assert (await client.post(f"/voice/calls/{done['call_id']}/hangup", headers=ada_headers)).status_code == 409
+    assert (await client.post("/voice/calls/nope/hangup", headers=ada_headers)).status_code == 404
+
+
+async def test_hang_up_a_simulated_call(client, outcomes):
+    user, headers = await make_user(client)
+    call = await voice_calls.create_call(user_id=user["id"], business_name="Throne", status="calling", task_id="t1")
+    res = await client.post(f"/voice/calls/{call['call_id']}/hangup", headers=headers)
+    assert res.status_code == 200 and outcomes[0]["status"] == "stopped"

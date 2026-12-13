@@ -166,7 +166,7 @@ async def finish_call(task_id: str | None, step_position: int | None = None, *, 
         for step in task.steps:
             if step.position == step_position:
                 step.output = json.dumps({**json.loads(step.output or "{}"), **outcome}, default=str)
-                step.status = "failed" if outcome.get("status") in ("not_booked", "error", "failed") else "completed"
+                step.status = "failed" if outcome.get("status") in ("not_booked", "error", "failed", "stopped") else "completed"
             elif (step.step_name == "add_to_calendar" and step.status == "deferred"
                   and json.loads(step.output or "{}").get("stop") == stop):
                 tag = {"stop": stop} if stop else {}

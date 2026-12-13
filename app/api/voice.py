@@ -511,3 +511,14 @@ async def get_call(call_id: str, user: dict = Depends(get_current_user)):
     if call is None or call.get("user_id") != user["sub"]:
         raise HTTPException(status_code=404, detail="Call not found")
     return {**voice_calls.summarize(call), "transcript": call.get("transcript", [])}
+
+
+@router.post("/calls/{call_id}/hangup")
+async def hang_up(call_id: str, user: dict = Depends(get_current_user)):
+    """End a live call from the dashboard. Jarvis won't move on to another business."""
+    call = await voice_calls.get_call(call_id)
+    if call is None or call.get("user_id") != user["sub"]:
+        raise HTTPException(status_code=404, detail="Call not found")
+    if voice_calls.status_of(call) not in voice_calls.ACTIVE_STATUSES:
+        raise HTTPException(status_code=409, detail="That call has already ended")
+    return voice_calls.summarize(await call_flow.stop_call(call))

@@ -75,6 +75,7 @@ export const forgetRegular = (service) => data(api.delete(`/regulars/${encodeURI
 export const fetchCalls = () => data(api.get('/voice/calls'))
 export const fetchActiveCalls = () => data(api.get('/voice/active'))
 export const fetchCall = (callId) => data(api.get(`/voice/calls/${callId}`))
+export const hangUpCall = (callId) => data(api.post(`/voice/calls/${callId}/hangup`))
 
 export const fetchScreening = () => data(api.get('/screening'))
 export const saveScreenRule = (phone, action, label) => data(api.post('/screening/rules', { phone, action, label }))
