@@ -590,3 +590,58 @@ async def test_calls_speak_in_the_chosen_voice(client, signed, monkeypatch):
                                          date="2026-12-15", time="afternoon", status="calling")
     await signed(f"/voice/outbound?cid={call['call_id']}", {"CallSid": "C"})
     assert spoken == ["v-sarah"]
+
+
+# ── From real calls that dragged on ───────────────────────────────────────────
+
+async def test_quote_wraps_up_once_price_and_time_are_known(signed, extractor, monkeypatch):
+    """Real call: Jarvis got $100 / Monday 3pm, then drifted into booking and looped on 'is that all set?'."""
+    recorded = []
+
+    async def fake_next(call, final_status, reason):
+        recorded.append((final_status, call.get("price"), call.get("earliest")))
+    monkeypatch.setattr(call_flow, "_next_quote", fake_next)
+
+    call = await voice_calls.create_call(purpose="quote", business_name="King & Strachan", status="in-progress",
+                                         question="what's the price and earliest availability for an oil change?")
+    cid = call["call_id"]
+    extractor.append(turn("Got it — and what's the price?", earliest="Monday at 3pm"))
+    assert "<Hangup" not in (await say(signed, cid, "The earliest is Monday, 3pm.")).text
+    extractor.append(turn("Thanks! Can I go ahead and book that for Monday?", price="$100"))
+    res = await say(signed, cid, "It's going to be 100 bucks.")
+    assert "<Hangup" in res.text and "book" not in res.text.lower()
+    assert recorded == [("answered", "$100", "Monday at 3pm")]
+
+
+async def test_quote_counts_even_if_the_call_drops(signed, monkeypatch):
+    recorded = []
+
+    async def fake_next(call, final_status, reason):
+        recorded.append(final_status)
+    monkeypatch.setattr(call_flow, "_next_quote", fake_next)
+    call = await voice_calls.create_call(purpose="quote", business_name="X", status="in-progress", price="$300",
+                                         question="price?")
+    await signed(f"/voice/status-callback?cid={call['call_id']}", {"CallStatus": "completed"})
+    assert recorded == ["answered"]
+
+
+async def test_their_goodbye_ends_the_call(signed, extractor, outcomes):
+    call = await voice_calls.create_call(purpose="book", business_name="Throne", service="haircut", date="2026-12-15",
+                                         time="afternoon", status="in-progress", booked_time="2pm")
+    extractor.append(turn("Just to confirm, that's 2pm on Tuesday?"))
+    res = await say(signed, call["call_id"], "Thank you. Bye.")
+    assert "<Hangup" in res.text and "confirm" not in res.text
+    assert outcomes[0]["status"] == "booked"
+
+
+async def test_goodbye_without_a_booking_ends_without_one(signed, extractor, outcomes):
+    call = await voice_calls.create_call(purpose="book", business_name="Throne", service="haircut", date="2026-12-15",
+                                         time="afternoon", status="in-progress")
+    extractor.append(turn("Okay, thanks anyway — have a great day!"))
+    assert "<Hangup" in (await say(signed, call["call_id"], "We can't help, sorry.")).text
+    assert outcomes[0]["status"] == "not_booked"
+
+
+def test_facts_use_the_real_date_and_no_invented_one():
+    facts = call_flow._facts({"purpose": "quote", "question": "price?", "business_name": "X"}, "")
+    assert "date" not in facts and facts["today"]

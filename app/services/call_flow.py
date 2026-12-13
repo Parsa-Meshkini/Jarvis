@@ -124,7 +124,10 @@ def _facts(call: dict, phone: str) -> dict:
         "business": call.get("business_name"),
         "client_name": _name(call.get("client_name")) or None,
         "client_phone": phone or None,
-        "date": spoken_date(call.get("date")),
+        "today": now().strftime("%A, %B ") + str(now().day),
+        "date": spoken_date(call.get("date")) if call.get("date") else None,
+        "price_so_far": call.get("price"),
+        "earliest_so_far": call.get("earliest"),
         "preferred_window": _window_text(wanted) if wanted else "any time",
         "notes": call.get("notes"),
         "question": call.get("question"),
@@ -146,6 +149,14 @@ def _closest(offered: list[str], wanted: str) -> str:
     start, end = time_window(wanted)
     middle = (start.hour * 60 + start.minute + end.hour * 60 + end.minute) / 2
     return min(offered, key=lambda t: abs(parse_time(t).hour * 60 + parse_time(t).minute - middle))
+
+
+GOODBYE_RE = re.compile(r"\b(good ?bye|bye|have a (great|good|nice|lovely) (day|one|night|evening|weekend)|"
+                        r"that's (it|all)|that is (it|all))\b", re.IGNORECASE)
+
+
+def _sounds_like_goodbye(text: str) -> bool:
+    return bool(GOODBYE_RE.search(text or ""))
 
 
 def _clean(text: str) -> str:
@@ -202,6 +213,10 @@ async def respond(call: dict, heard: str) -> tuple[str, dict, str | None]:
                 return (f"Hmm, {offered} is a little outside what {who} was hoping for — "
                         f"is there anything between {_window_text(wanted)}?"), {**patch, "asked_for_window": True}, None
             patch.update(booked_time=offered, outside_window=not fits_window(offered, wanted))
+        if outcome != "booked" and (_sounds_like_goodbye(heard) or _sounds_like_goodbye(reply)):
+            if patch.get("booked_time") or call.get("booked_time"):
+                return reply if _sounds_like_goodbye(reply) else "Perfect, thanks so much — bye!", patch, "booked"
+            return reply if _sounds_like_goodbye(reply) else "Thanks anyway — bye!", patch, "ended"
         if outcome == "booked":
             if not (patch.get("booked_time") or call.get("booked_time")):
                 return "Great — just so I have it right, what time is that for?", patch, None
@@ -216,10 +231,33 @@ async def respond(call: dict, heard: str) -> tuple[str, dict, str | None]:
 
     if purpose == "cancel" and outcome == "cancelled":
         return reply, patch, "cancelled"
-    if purpose in ("inquire", "quote") and outcome == "answered" and out.get("answer"):
-        details = {"answer": _clean(out["answer"]), "price": _clean(out.get("price") or "") or None,
-                   "earliest": _clean(out.get("earliest") or "") or None}
-        return reply, {**patch, **details}, "answered"
+    if purpose in ("inquire", "quote"):
+        # Keep what we've learned as soon as we hear it, so nothing is lost if the call ends abruptly.
+        for key in ("answer", "price", "earliest"):
+            if value := _clean(out.get(key) or ""):
+                patch[key] = value
+        price = patch.get("price") or call.get("price")
+        earliest = patch.get("earliest") or call.get("earliest")
+        if purpose == "quote" and price and earliest and not (patch.get("answer") or call.get("answer")):
+            patch["answer"] = f"{price}, earliest {earliest}"
+        known = patch.get("answer") or call.get("answer")
+        if outcome == "answered" and known:
+            return reply, patch, "answered"
+        if purpose == "quote" and price and earliest:
+            # Got what we came for — wrap up instead of drifting into booking.
+            ending = reply if _sounds_like_goodbye(reply) else "Perfect, that's everything I needed — thanks so much! Bye."
+            return ending, patch, "answered"
+        if _sounds_like_goodbye(heard) or _sounds_like_goodbye(reply):
+            ending = reply if _sounds_like_goodbye(reply) else "Thanks so much — bye!"
+            return ending, patch, "answered" if known else "ended"
+        return reply, patch, None
+
+    if _sounds_like_goodbye(heard) or _sounds_like_goodbye(reply):
+        # Someone said goodbye: end the call instead of asking another question.
+        ending = reply if _sounds_like_goodbye(reply) else "Thanks so much — bye!"
+        if purpose in ("book", "reschedule") and (patch.get("booked_time") or call.get("booked_time")):
+            return ending, patch, "booked"
+        return ending, patch, "ended"
     return reply, patch, None
 
 
@@ -349,8 +387,8 @@ async def finish(call: dict, final_status: str) -> None:
     await _summarise(call)
     purpose = call.get("purpose", "book")
     try:
-        if purpose == "quote" and final_status == "answered":
-            await _next_quote(call, final_status, "")
+        if purpose == "quote" and (final_status == "answered" or call.get("price") or call.get("answer")):
+            await _next_quote(call, "answered", "")
             return
         if final_status == "booked":
             await _booked(call)
