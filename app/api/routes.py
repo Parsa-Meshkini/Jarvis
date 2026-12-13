@@ -13,7 +13,7 @@ from app.core.config import settings
 from app.database import get_db
 from app.models import Task, TaskStatus
 from app.services.auth_service import get_current_user
-from app.services import bookings, voices
+from app.services import bookings, briefing, voices
 from app.services.task_runner import approve_task, decline_task, run_task
 
 logger = logging.getLogger(__name__)
@@ -255,6 +255,39 @@ async def choose_voice(body: VoiceRequest, user: dict = Depends(get_current_user
     if not await voices.set_voice(user["sub"], body.voice_id):
         raise HTTPException(status_code=422, detail="That voice isn't available")
     return {"selected": body.voice_id}
+
+
+# ── Morning briefing ──────────────────────────────────────────────────────────
+
+class BriefingRequest(BaseModel):
+    enabled: bool
+    time: str = Field(default="08:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+async def _briefing_settings(user_id: str) -> dict:
+    prefs = await briefing.get_settings(user_id)
+    return {"enabled": prefs["enabled"], "time": prefs["time"], "has_phone": bool(briefing.e164(prefs["phone"])),
+            "timezone": settings.TIMEZONE, "real_calls": settings.twilio_configured}
+
+
+@router.get("/briefing", tags=["briefing"])
+async def get_briefing(user: dict = Depends(get_current_user)):
+    return await _briefing_settings(user["sub"])
+
+
+@router.put("/briefing", tags=["briefing"])
+async def set_briefing(body: BriefingRequest, user: dict = Depends(get_current_user)):
+    """Turn the morning briefing call on or off and choose its time."""
+    if body.enabled and not briefing.e164((await briefing.get_settings(user["sub"]))["phone"]):
+        raise HTTPException(status_code=422, detail="Save your phone number in Memory first, so Jarvis knows where to call")
+    await briefing.save_settings(user["sub"], body.enabled, body.time)
+    return await _briefing_settings(user["sub"])
+
+
+@router.get("/briefing/preview", tags=["briefing"])
+async def preview_briefing(user: dict = Depends(get_current_user)):
+    """What Jarvis would say if it called right now (no call is placed)."""
+    return {"script": await briefing.compose(user["sub"]), "ask": briefing.ASK}
 
 
 # ── Integrations ──────────────────────────────────────────────────────────────
