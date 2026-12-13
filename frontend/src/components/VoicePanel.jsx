@@ -1,205 +1,126 @@
-// src/components/VoicePanel.jsx
-import { useEffect, useState, useCallback } from 'react'
-import { fetchActiveVoiceCalls, fetchVoiceStatus } from '../api'
+import { PhoneIncoming, PhoneOutgoing } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { fetchCall, fetchCalls } from '../api'
+import StatusBadge from './StatusBadge'
+
+/** Runs `fn` now and then every `ms`, stopping when deps change or on unmount. */
+function usePolling(fn, ms, deps) {
+  useEffect(() => {
+    let alive = true
+    let timer
+    const tick = async () => {
+      await fn(() => alive)
+      if (alive) timer = setTimeout(tick, ms)
+    }
+    tick()
+    return () => { alive = false; clearTimeout(timer) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps)
+}
+
+function Transcript({ callId }) {
+  const [call, setCall] = useState(null)
+  const end = useRef(null)
+
+  usePolling(async (alive) => {
+    try {
+      const data = await fetchCall(callId)
+      if (alive()) setCall(data)
+    } catch { /* keep the last snapshot */ }
+  }, 1500, [callId])
+
+  useEffect(() => { end.current?.scrollIntoView({ block: 'nearest' }) }, [call?.transcript?.length])
+
+  if (!call) return <div className="h-40 animate-pulse rounded-2xl bg-ink-800/60" />
+  const other = call.direction === 'inbound' ? 'Caller' : call.business || 'Business'
+  return (
+    <div className="card overflow-hidden">
+      <div className="flex items-center justify-between gap-3 border-b border-ink-700/60 px-4 py-3">
+        <div className="min-w-0">
+          <p className="truncate text-sm font-medium text-ink-100">{call.business || 'Phone call'}</p>
+          <p className="text-xs text-ink-400">
+            {call.service ? `${call.service} · ` : ''}{call.booked_time ? `booked for ${call.booked_time}` : call.direction}
+          </p>
+        </div>
+        <StatusBadge status={call.status} />
+      </div>
+      {(call.summary || call.answer) && (
+        <div className="space-y-1 border-b border-ink-700/60 bg-ink-850 px-4 py-3 text-sm">
+          {call.answer && <p className="text-ink-100"><span className="font-medium">Answer:</span> {call.answer}</p>}
+          {call.summary && <p className="text-ink-300">{call.summary}</p>}
+        </div>
+      )}
+      <div className="max-h-[28rem] space-y-3 overflow-y-auto p-4" aria-live="polite">
+        {call.transcript.length === 0 && <p className="text-sm text-ink-500">Waiting for someone to pick up…</p>}
+        {call.transcript.map((turn, i) => {
+          const jarvis = turn.role === 'assistant'
+          return (
+            <div key={i} className={`flex ${jarvis ? '' : 'justify-end'}`}>
+              <div className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-sm leading-relaxed text-ink-100
+                ${jarvis ? 'rounded-tl-sm bg-ink-800' : 'rounded-tr-sm bg-brand/15'}`}>
+                <span className="mb-0.5 block text-xs font-medium text-ink-400">{jarvis ? 'Jarvis' : other}</span>
+                {turn.content}
+              </div>
+            </div>
+          )
+        })}
+        <div ref={end} />
+      </div>
+    </div>
+  )
+}
 
 export default function VoicePanel() {
-  const [calls, setCalls] = useState([])
+  const [calls, setCalls] = useState(null)
   const [selected, setSelected] = useState(null)
-  const [hideTranscript, setHideTranscript] = useState(false)
-  const [transcript, setTranscript] = useState([])
-  const [callMeta, setCallMeta] = useState(null)
-  const [loading, setLoading] = useState(false)
 
-  const sidForTranscript =
-    hideTranscript ? null : (selected ?? calls[0]?.call_sid ?? null)
-
-  const loadCalls = useCallback(async () => {
+  usePolling(async (alive) => {
     try {
-      const data = await fetchActiveVoiceCalls()
-      setCalls(data.active_calls || [])
+      const data = await fetchCalls()
+      if (alive()) setCalls(data.calls)
     } catch {
-      /* keep previous */
+      if (alive()) setCalls((c) => c ?? [])
     }
-  }, [])
+  }, 2500, [])
 
-  // Active call list — poll frequently so new calls appear quickly
-  useEffect(() => {
-    loadCalls()
-    const interval = setInterval(loadCalls, 2000)
-    return () => clearInterval(interval)
-  }, [loadCalls])
-
-  // Reset hide when the set of calls changes (new call / ended)
-  const callSig = calls.map((c) => c.call_sid).join('|')
-  useEffect(() => {
-    setHideTranscript(false)
-  }, [callSig])
-
-  // Transcript for selected (or first) call
-  useEffect(() => {
-    if (!sidForTranscript) {
-      setTranscript([])
-      setCallMeta(null)
-      setLoading(false)
-      return
-    }
-
-    let cancelled = false
-    const poll = async () => {
-      setLoading(true)
-      try {
-        const data = await fetchVoiceStatus(sidForTranscript)
-        if (cancelled) return
-        setTranscript(data.transcript || [])
-        setCallMeta({
-          type: data.type,
-          business: data.business,
-          active: data.active,
-        })
-      } catch {
-        if (!cancelled) setTranscript([])
-      } finally {
-        if (!cancelled) setLoading(false)
-      }
-    }
-    poll()
-    const interval = setInterval(poll, 1200)
-    return () => {
-      cancelled = true
-      clearInterval(interval)
-    }
-  }, [sidForTranscript])
-
-  const selectCall = (callSid) => {
-    setSelected(callSid)
-    setHideTranscript(false)
-  }
-
-  if (!calls.length && !sidForTranscript) {
+  if (calls === null) return <div className="h-32 animate-pulse rounded-2xl bg-ink-800/60" />
+  if (!calls.length) {
     return (
-      <div className="flex flex-col items-center justify-center py-16 gap-3">
-        <div className="w-14 h-14 rounded-2xl bg-jarvis-surface border border-jarvis-border flex items-center justify-center">
-          <span className="text-2xl">📞</span>
-        </div>
-        <p className="font-mono text-jarvis-muted text-xs">No active voice calls</p>
-        <p className="font-mono text-jarvis-muted text-xs opacity-60 text-center max-w-sm">
-          When Jarvis calls a business (or receives a call), the live transcript appears here
+      <div className="card flex flex-col items-center gap-2 px-6 py-14 text-center">
+        <PhoneOutgoing className="text-ink-500" />
+        <p className="font-medium text-ink-200">No calls yet</p>
+        <p className="max-w-sm text-sm text-ink-400">
+          When Jarvis phones a business for you, you can follow the conversation here as it happens.
         </p>
       </div>
     )
   }
 
-  const title =
-    callMeta?.type === 'outbound' && callMeta?.business
-      ? `Jarvis ↔ ${callMeta.business}`
-      : 'Live transcript'
-
+  const current = selected || calls[0].call_id
   return (
-    <div className="space-y-4 animate-fade-in">
-      {calls.length > 0 && (
-        <div className="space-y-2">
-          <p className="font-mono text-jarvis-sub text-xs uppercase tracking-widest mb-3">
-            active calls
-          </p>
-          {calls.map((call) => (
-            <button
-              key={call.call_sid}
-              onClick={() => selectCall(call.call_sid)}
-              className={`w-full text-left px-4 py-3 rounded-xl border transition-colors
-                ${sidForTranscript === call.call_sid
-                  ? 'border-jarvis-accent/40 bg-jarvis-accent/5'
-                  : 'border-jarvis-border bg-jarvis-surface hover:border-jarvis-accent/30'}`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="w-2 h-2 rounded-full bg-jarvis-green animate-pulse shrink-0" />
-                  <span className="font-mono text-jarvis-text text-xs truncate">
-                    {call.type === 'outbound' && call.business
-                      ? call.business
-                      : `${call.call_sid.slice(0, 12)}…`}
+    <div className="grid gap-4 lg:grid-cols-[minmax(0,18rem)_1fr]">
+      <ul className="space-y-2">
+        {calls.map((call) => {
+          const Icon = call.direction === 'inbound' ? PhoneIncoming : PhoneOutgoing
+          return (
+            <li key={call.call_id}>
+              <button type="button" onClick={() => setSelected(call.call_id)} aria-current={current === call.call_id || undefined}
+                className={`w-full rounded-xl border px-4 py-3 text-left transition-colors
+                  ${current === call.call_id ? 'border-brand/50 bg-brand/5' : 'border-ink-700/70 bg-ink-900 hover:border-ink-600'}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex min-w-0 items-center gap-2 text-sm font-medium text-ink-100">
+                    <Icon size={14} className="shrink-0 text-ink-400" />
+                    <span className="truncate">{call.business || 'Call'}</span>
                   </span>
+                  <StatusBadge status={call.status} />
                 </div>
-                <span className="font-mono text-jarvis-muted text-xs shrink-0">
-                  {call.turns} turns
-                </span>
-              </div>
-              {call.last_message && (
-                <p className="text-jarvis-sub text-xs mt-1.5 truncate">{call.last_message}</p>
-              )}
-              {call.type === 'outbound' && (
-                <p className="font-mono text-jarvis-muted text-[10px] mt-1">outbound</p>
-              )}
-            </button>
-          ))}
-        </div>
-      )}
-
-      {sidForTranscript && (
-        <div className="border border-jarvis-border rounded-xl overflow-hidden">
-          <div className="flex items-center justify-between px-4 py-3 border-b border-jarvis-border bg-jarvis-surface">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="w-2 h-2 rounded-full bg-jarvis-green animate-pulse shrink-0" />
-              <span className="font-mono text-jarvis-text text-xs truncate">{title}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setHideTranscript(true)
-                setSelected(null)
-              }}
-              className="font-mono text-jarvis-muted text-xs hover:text-jarvis-text shrink-0"
-            >
-              hide
-            </button>
-          </div>
-
-          <div className="p-4 space-y-3 max-h-96 overflow-y-auto min-h-[120px]">
-            {loading && transcript.length === 0 && (
-              <p className="font-mono text-jarvis-muted text-xs">Loading transcript…</p>
-            )}
-            {!loading && transcript.length === 0 && (
-              <p className="font-mono text-jarvis-muted text-xs">
-                Waiting for audio — Jarvis or the business will speak first.
-              </p>
-            )}
-            {transcript.map((msg, i) => {
-              const isJarvis = msg.role === 'assistant'
-              return (
-                <div
-                  key={`${i}-${msg.content?.slice(0, 20)}`}
-                  className={`flex gap-3 animate-slide-up ${isJarvis ? '' : 'flex-row-reverse'}`}
-                  style={{ animationDelay: `${i * 40}ms`, animationFillMode: 'both', opacity: 0 }}
-                >
-                  <div
-                    className={`w-7 h-7 rounded-lg flex items-center justify-center text-[10px] font-mono shrink-0
-                    ${isJarvis ? 'bg-jarvis-accent/20 text-jarvis-accent' : 'bg-jarvis-dim text-jarvis-sub'}`}
-                    title={isJarvis ? 'Jarvis' : 'Business / person on the line'}
-                  >
-                    {isJarvis ? 'J' : 'B'}
-                  </div>
-                  <div
-                    className={`max-w-[85%] px-3 py-2 rounded-xl text-xs leading-relaxed
-                    ${isJarvis
-                      ? 'bg-jarvis-surface border border-jarvis-border text-jarvis-text'
-                      : 'bg-jarvis-accent/10 border border-jarvis-accent/20 text-jarvis-text'}`}
-                  >
-                    <span className="font-mono text-[10px] text-jarvis-muted block mb-0.5">
-                      {isJarvis ? 'Jarvis' : 'Business'}
-                    </span>
-                    {msg.content}
-                  </div>
-                </div>
-              )
-            })}
-          </div>
-        </div>
-      )}
-
-      {hideTranscript && calls.length > 0 && (
-        <p className="font-mono text-jarvis-muted text-xs">
-          Transcript hidden — tap a call above to show it again.
-        </p>
-      )}
+                {call.last_message && <p className="mt-1 truncate text-xs text-ink-400">{call.last_message}</p>}
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+      <Transcript callId={current} />
     </div>
   )
 }

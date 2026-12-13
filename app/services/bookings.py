@@ -1,0 +1,129 @@
+"""Bookings Jarvis has made: listing, matching, updating, and repeating them."""
+import logging
+import uuid
+from datetime import date, timedelta
+
+from sqlalchemy import select
+
+from app.database import AsyncSessionLocal
+from app.models import Booking, Task, TaskStatus
+from app.tools.timeparse import now, parse_date
+
+logger = logging.getLogger(__name__)
+
+# Repeat bookings are set up this many days before the next one is due.
+REPEAT_LEAD_DAYS = 7
+
+
+async def list_bookings(user_id: str, include_past: bool = False) -> list[Booking]:
+    async with AsyncSessionLocal() as db:
+        query = select(Booking).where(Booking.user_id == user_id)
+        if not include_past:
+            query = query.where(Booking.status == "confirmed", Booking.date >= now().date().isoformat())
+        result = await db.execute(query.order_by(Booking.date, Booking.created_at))
+        return list(result.scalars().all())
+
+
+async def get_booking(user_id: str, booking_id: str) -> Booking | None:
+    try:
+        key = uuid.UUID(str(booking_id))
+    except ValueError:
+        return None
+    async with AsyncSessionLocal() as db:
+        booking = await db.get(Booking, key)
+        return booking if booking and booking.user_id == user_id else None
+
+
+async def find_booking(user_id: str, booking_id: str | None = None, query: str | None = None) -> Booking | None:
+    """The booking a request refers to: by id, else the soonest upcoming one matching the words in `query`."""
+    if booking_id:
+        return await get_booking(user_id, booking_id)
+    upcoming = await list_bookings(user_id)
+    words = [w for w in (query or "").lower().split() if len(w) > 2]
+    if words:
+        def score(b: Booking) -> int:
+            text = f"{b.service} {b.business_name} {b.kind}".lower()
+            return sum(w in text for w in words)
+        best = max(upcoming, key=score, default=None)
+        return best if best and score(best) else None
+    return upcoming[0] if len(upcoming) == 1 else None
+
+
+def _iso(value: str | None) -> str:
+    try:
+        return parse_date(value).isoformat()
+    except ValueError:
+        return value or now().date().isoformat()
+
+
+async def record_booking(call: dict, calendar_event_id: str | None) -> Booking | None:
+    if not call.get("user_id"):
+        return None
+    async with AsyncSessionLocal() as db:
+        booking = Booking(
+            user_id=call["user_id"],
+            task_id=call.get("task_id"),
+            series_id=call.get("series_id") or (str(uuid.uuid4()) if call.get("repeat_every_weeks") else None),
+            kind=call.get("kind") or "appointment",
+            business_name=call.get("business_name") or "Business",
+            business_phone=call.get("business_phone"),
+            address=call.get("address"),
+            service=call.get("service") or "appointment",
+            party_size=call.get("party_size"),
+            date=_iso(call.get("date")),
+            time=call.get("booked_time") or call.get("time") or "",
+            calendar_event_id=calendar_event_id,
+            repeat_every_weeks=call.get("repeat_every_weeks"),
+        )
+        db.add(booking)
+        await db.commit()
+        await db.refresh(booking)
+        return booking
+
+
+async def update_booking(booking_id: str, **fields) -> None:
+    async with AsyncSessionLocal() as db:
+        booking = await db.get(Booking, uuid.UUID(str(booking_id)))
+        if booking:
+            for key, value in fields.items():
+                setattr(booking, key, value)
+            await db.commit()
+
+
+async def schedule_repeats(today: date | None = None) -> list[str]:
+    """Create approval-ready tasks for repeat bookings coming due. Returns the new task ids."""
+    today = today or now().date()
+    created = []
+    async with AsyncSessionLocal() as db:
+        result = await db.execute(select(Booking).where(
+            Booking.status == "confirmed", Booking.repeat_every_weeks.is_not(None), Booking.next_scheduled.is_(False),
+        ))
+        for booking in result.scalars().all():
+            next_date = date.fromisoformat(booking.date) + timedelta(weeks=booking.repeat_every_weeks)
+            if today < next_date - timedelta(days=REPEAT_LEAD_DAYS):
+                continue
+            call = {
+                "business_name": booking.business_name, "phone_number": booking.business_phone,
+                "address": booking.address, "service": booking.service, "party_size": booking.party_size,
+                "kind": booking.kind, "date": next_date.isoformat(), "time": booking.time,
+                "repeat_every_weeks": booking.repeat_every_weeks, "series_id": booking.series_id,
+            }
+            task = Task(
+                user_id=booking.user_id,
+                user_request=f"Repeat booking: {booking.service} at {booking.business_name} on {next_date:%a %b %d}",
+                status=TaskStatus.QUEUED.value,
+                plan={"goal": f"Book your regular {booking.service}", "steps": [
+                    {"tool": "check_calendar", "reason": "Make sure you're free",
+                     "params": {"date": next_date.isoformat(), "time_range": booking.time}},
+                    {"tool": "call_business", "reason": f"Book your regular {booking.service}", "params": call},
+                    {"tool": "add_to_calendar", "reason": "Save it", "params": {}},
+                ]},
+            )
+            db.add(task)
+            booking.next_scheduled = True
+            await db.flush()
+            created.append(str(task.id))
+        await db.commit()
+    if created:
+        logger.info("Scheduled %d repeat booking(s)", len(created))
+    return created

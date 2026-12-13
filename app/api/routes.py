@@ -1,211 +1,301 @@
-import uuid
 import logging
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+import re
+import uuid
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
-from arq.connections import ArqRedis, RedisSettings, create_pool
 
-from app.agents.planner import plan_task
-from app.agents.executor import execute_plan
-from app.database import get_db
-from app.models.task import Task, TaskStep, TaskStatus
+from app.agents.memory import delete_preference, get_all_preferences, save_preference
 from app.core.config import settings
+from app.database import get_db
+from app.models import Task, TaskStatus
 from app.services.auth_service import get_current_user
+from app.services import bookings, voices
+from app.services.task_runner import approve_task, decline_task, run_task
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+# ── Tasks ─────────────────────────────────────────────────────────────────────
+
 class CommandRequest(BaseModel):
-    user_input: str
+    user_input: str = Field(min_length=1, max_length=1000)
+
+    @field_validator("user_input")
+    @classmethod
+    def _strip(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Command cannot be blank")
+        return value.strip()
 
 
-async def _get_arq() -> ArqRedis:
-    url        = settings.REDIS_URL.replace("redis://", "")
-    host, port = url.split(":")
-    return await create_pool(RedisSettings(host=host, port=int(port)))
-
-
-@router.post("/command")
+@router.post("/command", status_code=202, tags=["tasks"])
 async def command(
     body: CommandRequest,
+    request: Request,
+    background: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
     user: dict = Depends(get_current_user),
 ):
+    task = Task(user_id=user["sub"], user_request=body.user_input, status=TaskStatus.QUEUED.value)
+    db.add(task)
+    await db.commit()
+    await _queue(request, background, str(task.id))
+    return {"task_id": str(task.id), "status": TaskStatus.QUEUED.value, "request": body.user_input}
+
+
+async def _queue(request: Request, background: BackgroundTasks, task_id: str) -> None:
+    """Run a task on the worker, or in this process when the queue is unavailable."""
+    arq = getattr(request.app.state, "arq", None)
+    if arq is not None:
+        try:
+            await arq.enqueue_job("run_agent_task", task_id)
+            return
+        except Exception as exc:
+            logger.warning("Could not enqueue task (%s) — running it in-process", exc)
+    background.add_task(run_task, task_id)
+
+
+async def _owned_task(task_id: uuid.UUID, user_id: str, db: AsyncSession) -> Task:
+    result = await db.execute(
+        select(Task).options(selectinload(Task.steps)).where(Task.id == task_id, Task.user_id == user_id)
+    )
+    task = result.scalar_one_or_none()
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return task
+
+
+@router.get("/tasks", tags=["tasks"])
+async def list_tasks(
+    limit: int = Query(30, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
+    result = await db.execute(
+        select(Task)
+        .options(selectinload(Task.steps))
+        .where(Task.user_id == user["sub"])
+        .order_by(Task.created_at.desc())
+        .limit(limit)
+    )
+    return [t.to_dict() for t in result.scalars().all()]
+
+
+@router.get("/tasks/{task_id}", tags=["tasks"])
+async def get_task(task_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: dict = Depends(get_current_user)):
+    return (await _owned_task(task_id, user["sub"], db)).to_dict()
+
+
+@router.delete("/tasks/{task_id}", status_code=204, tags=["tasks"])
+async def delete_task(task_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: dict = Depends(get_current_user)):
+    await db.delete(await _owned_task(task_id, user["sub"], db))
+    await db.commit()
+
+
+@router.post("/tasks/{task_id}/approve", status_code=202, tags=["tasks"])
+async def approve(task_id: uuid.UUID, background: BackgroundTasks,
+                  db: AsyncSession = Depends(get_db), user: dict = Depends(get_current_user)):
+    """Let Jarvis place the call the task is waiting on."""
+    task = await _owned_task(task_id, user["sub"], db)
+    if task.status != TaskStatus.AWAITING_APPROVAL.value:
+        raise HTTPException(status_code=409, detail="This task isn't waiting for approval")
+    background.add_task(approve_task, str(task_id))
+    return {"task_id": str(task_id), "status": "approved"}
+
+
+@router.post("/tasks/{task_id}/decline", tags=["tasks"])
+async def decline(task_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: dict = Depends(get_current_user)):
+    task = await _owned_task(task_id, user["sub"], db)
+    if task.status != TaskStatus.AWAITING_APPROVAL.value:
+        raise HTTPException(status_code=409, detail="This task isn't waiting for approval")
+    await decline_task(str(task_id))
+    return {"task_id": str(task_id), "status": "declined"}
+
+
+class BookQuoteRequest(BaseModel):
+    date: str = Field(min_length=1, max_length=40)
+    time: str = Field(min_length=1, max_length=40)
+
+
+@router.post("/tasks/{task_id}/quotes/{index}/book", status_code=202, tags=["tasks"])
+async def book_from_quote(task_id: uuid.UUID, index: int, body: BookQuoteRequest, request: Request,
+                          background: BackgroundTasks, db: AsyncSession = Depends(get_db),
+                          user: dict = Depends(get_current_user)):
+    """Book with one of the places Jarvis got a quote from."""
+    task = await _owned_task(task_id, user["sub"], db)
+    step = next((s for s in task.steps if s.step_name == "get_quotes"), None)
+    output = step.to_dict()["output"] if step else {}
+    quotes = output.get("quotes") if isinstance(output, dict) else None
+    if not quotes or not 0 <= index < len(quotes) or quotes[index].get("status") != "quoted":
+        raise HTTPException(status_code=404, detail="Quote not found")
+    quote = quotes[index]
+    quote_step = next((s for s in (task.plan or {}).get("steps", []) if s.get("tool") == "get_quotes"), {})
+    service = quote_step.get("params", {}).get("service") or "appointment"
+    booking = Task(
+        user_id=user["sub"], status=TaskStatus.QUEUED.value,
+        user_request=f"Book {service} with {quote['business']}",
+        plan={"goal": f"Book {service} with {quote['business']} ({quote.get('price') or 'quoted'})", "steps": [
+            {"tool": "check_calendar", "reason": "Make sure you're free", "params": {"date": body.date, "time_range": body.time}},
+            {"tool": "call_business", "reason": "Book at the quoted price", "params": {
+                "business_name": quote["business"], "phone_number": quote.get("phone_number"),
+                "address": quote.get("address"), "service": service, "date": body.date, "time": body.time,
+                "notes": f"They quoted {quote['price']} earlier." if quote.get("price") else None}},
+            {"tool": "add_to_calendar", "reason": "Save it", "params": {}},
+        ]},
+    )
+    db.add(booking)
+    await db.commit()
+    await _queue(request, background, str(booking.id))
+    return {"task_id": str(booking.id), "status": TaskStatus.QUEUED.value}
+
+
+# ── Bookings ──────────────────────────────────────────────────────────────────
+
+class RescheduleRequest(BaseModel):
+    date: str = Field(min_length=1, max_length=40)
+    time: str = Field(min_length=1, max_length=40)
+
+
+@router.get("/bookings", tags=["bookings"])
+async def list_bookings(include_past: bool = False, user: dict = Depends(get_current_user)):
+    return [b.to_dict() for b in await bookings.list_bookings(user["sub"], include_past)]
+
+
+async def _booking_task(request, background, db, user, booking_id, tool, label, params) -> dict:
+    booking = await bookings.get_booking(user["sub"], booking_id)
+    if booking is None or booking.status != "confirmed":
+        raise HTTPException(status_code=404, detail="Booking not found")
     task = Task(
-        user_id=str(user.get("sub")),
-        user_request=body.user_input,
-        status=TaskStatus.QUEUED,
+        user_id=user["sub"], status=TaskStatus.QUEUED.value,
+        user_request=f"{label} my {booking.service} at {booking.business_name}",
+        plan={"goal": f"{label} your {booking.service}",
+              "steps": [{"tool": tool, "reason": f"{label} with the business", "params": {"booking_id": booking_id, **params}}]},
     )
     db.add(task)
     await db.commit()
-    await db.refresh(task)
-
-    try:
-        redis = await _get_arq()
-        # Note: worker currently doesn't scope planner/memory by user.
-        # Tasks are still isolated via DB queries and the stored task.user_id.
-        await redis.enqueue_job("run_agent_task", str(task.id), body.user_input)
-        await redis.aclose()
-        return {
-            "task_id": str(task.id),
-            "status":  "queued",
-            "message": "Task queued. Poll /tasks/{task_id} for updates.",
-            "request": body.user_input,
-        }
-    except Exception:
-        logger.warning("Redis unavailable — running task synchronously")
-        try:
-            task.status = TaskStatus.PLANNING
-            await db.commit()
-
-            plan = await plan_task(body.user_input)
-
-            # Check if LLM returned an error plan
-            if plan.get("goal") in ("rate_limit_error", "llm_error", "parse_error"):
-                task.status = TaskStatus.FAILED
-                task.result = plan.get("error", "LLM error")
-                await db.commit()
-                from fastapi import HTTPException
-                raise HTTPException(
-                    status_code=429 if plan.get("goal") == "rate_limit_error" else 500,
-                    detail=plan.get("error", "LLM error — try again in a moment")
-                )
-
-            task.status = TaskStatus.EXECUTING
-            await db.commit()
-
-            execution   = await execute_plan(plan, user_id=task.user_id)
-            task.status = TaskStatus.COMPLETED
-            task.result = execution.get("status", "completed")
-            await db.commit()
-
-            return {
-                "task_id":   str(task.id),
-                "request":   body.user_input,
-                "plan":      plan,
-                "execution": execution,
-            }
-
-        except Exception as exc:
-            task.status = TaskStatus.FAILED
-            task.result = str(exc)
-            await db.commit()
-            raise
-
-@router.get("/tasks")
-async def list_tasks(
-    db: AsyncSession = Depends(get_db),
-    user: dict = Depends(get_current_user),
-):
-    user_id = str(user.get("sub"))
-    result = await db.execute(
-        select(Task)
-        .options(selectinload(Task.steps))
-        .where(Task.user_id == user_id)
-        .order_by(Task.created_at.desc())
-        .limit(20)
-    )
-    tasks = result.scalars().all()
-    return [
-        {
-            "task_id":    str(t.id),
-            "request":    t.user_request,
-            "status":     t.status,
-            "result":     t.result,
-            "created_at": t.created_at.isoformat(),
-            "steps": [
-                {"name": s.step_name, "status": s.status, "output": s.output}
-                for s in t.steps
-            ],
-        }
-        for t in tasks
-    ]
+    await _queue(request, background, str(task.id))
+    return {"task_id": str(task.id), "status": TaskStatus.QUEUED.value}
 
 
-@router.get("/tasks/{task_id}")
-async def get_task(
-    task_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db),
-    user: dict = Depends(get_current_user),
-):
-    user_id = str(user.get("sub"))
-    result = await db.execute(
-        select(Task)
-        .options(selectinload(Task.steps))
-        .where(Task.id == task_id)
-        .where(Task.user_id == user_id)
-    )
-    task = result.scalar_one_or_none()
-    if not task:
-        raise HTTPException(status_code=404, detail="Task not found")
-    return {
-        "task_id":    str(task.id),
-        "request":    task.user_request,
-        "status":     task.status,
-        "result":     task.result,
-        "created_at": task.created_at.isoformat(),
-        "steps": [
-            {"name": s.step_name, "status": s.status, "output": s.output}
-            for s in task.steps
-        ],
-    }
+@router.post("/bookings/{booking_id}/cancel", status_code=202, tags=["bookings"])
+async def cancel_booking(booking_id: str, request: Request, background: BackgroundTasks,
+                         db: AsyncSession = Depends(get_db), user: dict = Depends(get_current_user)):
+    return await _booking_task(request, background, db, user, booking_id, "cancel_booking", "Cancel", {})
 
-# ── Memory routes ─────────────────────────────────────────────────────────────
+
+@router.post("/bookings/{booking_id}/reschedule", status_code=202, tags=["bookings"])
+async def reschedule_booking(booking_id: str, body: RescheduleRequest, request: Request, background: BackgroundTasks,
+                             db: AsyncSession = Depends(get_db), user: dict = Depends(get_current_user)):
+    return await _booking_task(request, background, db, user, booking_id, "reschedule_booking", "Move",
+                               {"date": body.date, "time": body.time})
+
+
+# ── Memory ────────────────────────────────────────────────────────────────────
+
+_KEY_RE = re.compile(r"^[a-z0-9_]{1,50}$")
+
 
 class MemoryRequest(BaseModel):
-    key:   str
-    value: str
+    key: str
+    value: str = Field(min_length=1, max_length=500)
+
+    @field_validator("key")
+    @classmethod
+    def _key(cls, value: str) -> str:
+        value = value.strip().lower().replace(" ", "_")
+        if not _KEY_RE.match(value):
+            raise ValueError("Keys use lowercase letters, numbers and underscores (max 50)")
+        return value
+
+    @field_validator("value")
+    @classmethod
+    def _value(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Value cannot be blank")
+        return value.strip()
 
 
-@router.get("/memory")
+@router.get("/memory", tags=["memory"])
 async def get_memory(user: dict = Depends(get_current_user)):
-    """Get all stored user preferences."""
-    from app.agents.memory import get_all_preferences
-    prefs = await get_all_preferences(user_id=str(user.get("sub")))
-    return {"preferences": prefs}
+    return {"preferences": await get_all_preferences(user["sub"])}
 
 
-@router.post("/memory")
+@router.post("/memory", tags=["memory"])
 async def set_memory(body: MemoryRequest, user: dict = Depends(get_current_user)):
-    """Save a user preference."""
-    from app.agents.memory import save_preference
-    await save_preference(key=body.key, value=body.value, user_id=str(user.get("sub")))
+    await save_preference(user["sub"], body.key, body.value)
     return {"status": "saved", "key": body.key, "value": body.value}
 
 
-@router.delete("/memory/{key}")
+@router.delete("/memory/{key}", tags=["memory"])
 async def delete_memory(key: str, user: dict = Depends(get_current_user)):
-    """Delete a user preference."""
-    from app.agents.memory import delete_preference
-    await delete_preference(key=key, user_id=str(user.get("sub")))
+    if not await delete_preference(user["sub"], key):
+        raise HTTPException(status_code=404, detail="No preference with that key")
     return {"status": "deleted", "key": key}
 
+
+# ── Voice ─────────────────────────────────────────────────────────────────────
+
+class VoiceRequest(BaseModel):
+    voice_id: str = Field(min_length=1, max_length=64)
+
+
+@router.get("/voices", tags=["voice"])
+async def list_voices(user: dict = Depends(get_current_user)):
+    return {"voices": await voices.list_voices(), "selected": await voices.voice_for(user["sub"]),
+            "usage": await voices.usage()}
+
+
+@router.put("/voices/selected", tags=["voice"])
+async def choose_voice(body: VoiceRequest, user: dict = Depends(get_current_user)):
+    if not await voices.set_voice(user["sub"], body.voice_id):
+        raise HTTPException(status_code=422, detail="That voice isn't available")
+    return {"selected": body.voice_id}
+
+
+# ── Integrations ──────────────────────────────────────────────────────────────
+
+@router.get("/integrations", tags=["meta"])
+async def integrations(user: dict = Depends(get_current_user)):
+    """Which integrations are live. Anything not configured runs in simulated mode."""
+    return {
+        "ai": settings.openai_configured,
+        "maps": settings.maps_configured,
+        "calendar": settings.service_calendar_configured or settings.google_oauth_configured,
+        "calls": settings.twilio_configured,
+        "real_business_calls": settings.twilio_configured and settings.ALLOW_REAL_BUSINESS_CALLS
+                               and not settings.TEST_BUSINESS_PHONE,
+        "voice": bool(settings.ELEVENLABS_API_KEY),
+        "call_approval": settings.REQUIRE_CALL_APPROVAL,
+        "google_sign_in": settings.google_oauth_configured,
+    }
+
+
+# ── Debug ─────────────────────────────────────────────────────────────────────
+
 class CallTestRequest(BaseModel):
-    business_name:  str
-    phone_number:   str
-    service:        str = "haircut"
-    date:           str = "tomorrow"
+    business_name: str = Field(min_length=1, max_length=100)
+    phone_number: str = Field(min_length=7, max_length=20)
+    service: str = "haircut"
+    date: str = "tomorrow"
     preferred_time: str = "afternoon"
 
 
-@router.post("/test-call")
-async def test_call(body: CallTestRequest, user: dict = Depends(get_current_user)):
-    """
-    Directly triggers a real phone call to a business.
-    Use this to test voice calling without running the full agent.
-    """
-    from app.tools.calling import call_business
+if settings.DEBUG:
+    @router.post("/test-call", tags=["debug"])
+    async def test_call(body: CallTestRequest, user: dict = Depends(get_current_user)):
+        """Place a booking call directly, without the planner. Only available with DEBUG=true."""
+        from app.tools.calling import call_business
 
-    result = await call_business({
-        "name":            body.business_name,
-        "phone_number":    body.phone_number,
-        "service":         body.service,
-        "date":            body.date,
-        "time_preference": body.preferred_time,
-        "user_id":         str(user.get("sub")),
-    })
-
-    return result
+        return await call_business({
+            "business_name": body.business_name,
+            "phone_number": body.phone_number,
+            "service": body.service,
+            "date": body.date,
+            "time": body.preferred_time,
+            "user_id": user["sub"],
+        })

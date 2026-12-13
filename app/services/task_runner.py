@@ -1,0 +1,175 @@
+"""Plans, executes and persists tasks. Used by the ARQ worker and the in-process fallback."""
+import json
+import logging
+import uuid
+
+from sqlalchemy import select
+from sqlalchemy.orm import selectinload
+
+from app.agents.executor import execute_plan, overall_status, summarize
+from app.agents.planner import plan_task
+from app.database import AsyncSessionLocal
+from app.models import Task, TaskStatus, TaskStep
+from app.services.llm_service import LLMError
+
+logger = logging.getLogger(__name__)
+
+
+async def _load(db, task_id: str) -> Task | None:
+    try:
+        key = uuid.UUID(str(task_id))
+    except ValueError:
+        return None
+    result = await db.execute(select(Task).options(selectinload(Task.steps)).where(Task.id == key))
+    return result.scalar_one_or_none()
+
+
+def _rows_as_results(task: Task) -> list[dict]:
+    return [{"tool": s.step_name, "status": s.status, "output": json.loads(s.output) if s.output else {}}
+            for s in task.steps]
+
+
+def _refresh_outcome(task: Task) -> None:
+    results = _rows_as_results(task)
+    task.status = overall_status([r["status"] for r in results if r["status"] != "pending"])
+    task.summary = summarize(results)
+
+
+async def _execute(db, task: Task, start_at: int = 0, approved: bool = False) -> str:
+    rows = {s.position: s for s in task.steps}
+
+    async def on_step(result: dict) -> None:
+        row = rows[result["position"]]
+        row.step_name = result["tool"]
+        row.status = result["status"]
+        row.output = json.dumps(result["output"], default=str)
+        await db.commit()
+
+    task.status = TaskStatus.EXECUTING.value
+    await db.commit()
+    execution = await execute_plan(task.plan, user_id=task.user_id, task_id=str(task.id), on_step=on_step,
+                                   start_at=start_at, facts=(task.plan or {}).get("facts"), approved=approved)
+    if execution["paused_at"] is not None:
+        # Remember where to pick up, and what the earlier steps found.
+        task.plan = {**task.plan, "facts": execution["facts"], "resume_at": execution["paused_at"]}
+    _refresh_outcome(task)
+    await db.commit()
+    return task.status
+
+
+async def run_task(task_id: str) -> str:
+    async with AsyncSessionLocal() as db:
+        task = await _load(db, task_id)
+        if task is None:
+            logger.error("Task %s not found", task_id)
+            return "not_found"
+        try:
+            if not task.plan:  # tasks from the Upcoming view or repeat bookings arrive pre-planned
+                task.status = TaskStatus.PLANNING.value
+                await db.commit()
+                try:
+                    task.plan = await plan_task(task.user_request, task.user_id)
+                except LLMError as exc:
+                    task.status, task.error = TaskStatus.FAILED.value, str(exc)
+                    await db.commit()
+                    return task.status
+
+            task.goal = (task.plan.get("goal") or "")[:255]
+            if not task.plan.get("steps"):
+                task.status = TaskStatus.FAILED.value
+                task.error = f"Jarvis can't do that yet — {task.plan.get('goal')}"
+                await db.commit()
+                return task.status
+
+            task.steps = [TaskStep(position=i, step_name=s["tool"], reason=s.get("reason", ""), status="pending")
+                          for i, s in enumerate(task.plan["steps"])]
+            await db.commit()
+            status = await _execute(db, task)
+            logger.info("Task %s: %s", task_id, status)
+            return status
+        except Exception as exc:
+            logger.exception("Task %s crashed", task_id)
+            await db.rollback()
+            return await _fail(task_id, f"Unexpected error: {exc}")
+
+
+async def _fail(task_id: str, message: str) -> str:
+    async with AsyncSessionLocal() as db:
+        task = await _load(db, task_id)
+        if task:
+            task.status, task.error = TaskStatus.FAILED.value, message
+            await db.commit()
+    return TaskStatus.FAILED.value
+
+
+async def approve_task(task_id: str) -> str:
+    """Place the call the task was waiting on, then run the rest of the plan."""
+    async with AsyncSessionLocal() as db:
+        task = await _load(db, task_id)
+        if task is None or task.status != TaskStatus.AWAITING_APPROVAL.value:
+            return "not_waiting"
+        try:
+            return await _execute(db, task, start_at=task.plan.get("resume_at", 0), approved=True)
+        except Exception as exc:
+            logger.exception("Resuming task %s crashed", task_id)
+            await db.rollback()
+            return await _fail(task_id, f"Unexpected error: {exc}")
+
+
+async def decline_task(task_id: str) -> str:
+    async with AsyncSessionLocal() as db:
+        task = await _load(db, task_id)
+        if task is None or task.status != TaskStatus.AWAITING_APPROVAL.value:
+            return "not_waiting"
+        for step in task.steps:
+            if step.status == "awaiting_approval":
+                step.status = "skipped"
+                step.output = json.dumps({"status": "skipped", "message": "You chose not to make this call"})
+            elif step.status == "pending":
+                step.status = "skipped"
+                step.output = json.dumps({"status": "skipped", "message": "Skipped"})
+        _refresh_outcome(task)
+        await db.commit()
+        return task.status
+
+
+async def note_call_progress(task_id: str | None, step_position: int | None, **output) -> None:
+    """Update the step that placed a call while it is still going (e.g. trying another place)."""
+    if not task_id or step_position is None:
+        return
+    async with AsyncSessionLocal() as db:
+        task = await _load(db, task_id)
+        step = next((s for s in task.steps if s.position == step_position), None) if task else None
+        if step is None:
+            return
+        step.output = json.dumps({**json.loads(step.output or "{}"), **output}, default=str)
+        _refresh_outcome(task)
+        await db.commit()
+
+
+async def finish_call(task_id: str | None, step_position: int | None = None, *, outcome: dict,
+                      calendar_output: dict | None = None) -> None:
+    """Record how a call ended on the task that started it.
+
+    `outcome` replaces the call step's output (status, message, booked_time/answer…).
+    A deferred add_to_calendar step is resolved with `calendar_output`, or skipped.
+    """
+    if not task_id:
+        return
+    async with AsyncSessionLocal() as db:
+        task = await _load(db, task_id)
+        if task is None:
+            return
+        for step in task.steps:
+            if step.position == step_position:
+                step.output = json.dumps({**json.loads(step.output or "{}"), **outcome}, default=str)
+                step.status = "failed" if outcome.get("status") in ("not_booked", "error", "failed") else "completed"
+            elif step.step_name == "add_to_calendar" and step.status == "deferred":
+                if calendar_output is None:
+                    step.status = "skipped"
+                    step.output = json.dumps({"status": "skipped", "message": "Nothing was booked, so nothing to add"})
+                else:
+                    step.status = "failed" if calendar_output.get("status") == "error" else "completed"
+                    step.output = json.dumps(calendar_output, default=str)
+        _refresh_outcome(task)
+        await db.commit()

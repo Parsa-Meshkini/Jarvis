@@ -1,64 +1,75 @@
-import os
+import logging
 from contextlib import asynccontextmanager
+
+from arq import create_pool
+from arq.connections import RedisSettings
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
 from sqlalchemy import text
-from app.api.routes import router
-from app.api.voice  import router as voice_router
-from app.api.auth   import router as auth_router
-from app.core.config import settings
-from app.database import engine, Base
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+
+from app.api.auth import router as auth_router
+from app.api.routes import router
+from app.api.voice import router as voice_router
+from app.core.config import settings
+from app.core.logging import setup_logging
+from app.core.redis import close_redis, get_redis
+from app.database import engine, init_db
+
+setup_logging()
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-        # Lightweight schema patch for existing DBs created before task user scoping.
-        await conn.execute(text(
-            "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS user_id VARCHAR(100)"
-        ))
-        await conn.execute(text(
-            "CREATE INDEX IF NOT EXISTS ix_tasks_user_id ON tasks (user_id)"
-        ))
+    await init_db()
+    settings.jwt_secret  # warn early if SECRET_KEY is missing
+    try:
+        app.state.arq = await create_pool(RedisSettings.from_dsn(settings.REDIS_URL), retry=1)
+    except Exception as exc:
+        logger.warning("Task queue unavailable (%s) — tasks will run inside the API process", exc)
+        app.state.arq = None
     yield
+    if app.state.arq is not None:
+        await app.state.arq.aclose()
+    await close_redis()
     await engine.dispose()
 
 
-app = FastAPI(title=settings.APP_NAME, lifespan=lifespan, redirect_slashes=False)
+app = FastAPI(title=settings.APP_NAME, lifespan=lifespan)
 
-# Trust proxy headers from ngrok so HTTPS requests are handled correctly
+# ngrok terminates TLS; trust its forwarded headers so request URLs are https.
 app.add_middleware(ProxyHeadersMiddleware, trusted_hosts="*")
-
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "*"],
-    allow_credentials=True,
+    allow_origins=settings.cors_origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 app.include_router(router)
-app.include_router(voice_router)
 app.include_router(auth_router)
+app.include_router(voice_router)
 
 
-@app.get("/voice/audio/{filename}")
-async def serve_audio(filename: str):
-    filepath = f"/tmp/{filename}"
-    if not os.path.exists(filepath):
-        from fastapi import HTTPException
-        raise HTTPException(status_code=404, detail="Audio not found")
-    return FileResponse(filepath, media_type="audio/mpeg")
-
-
-@app.get("/")
+@app.get("/", tags=["meta"])
 async def root():
-    return {"message": f"{settings.APP_NAME} is running"}
+    return {"message": f"{settings.APP_NAME} is running", "docs": "/docs"}
 
 
-@app.get("/health")
+@app.get("/health", tags=["meta"])
 async def health():
-    return {"status": "ok", "app": settings.APP_NAME}
+    database = redis = False
+    try:
+        async with engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+        database = True
+    except Exception as exc:
+        logger.error("Health check: database unreachable: %s", exc)
+    try:
+        client = await get_redis()
+        redis = bool(client and await client.ping())
+    except Exception:
+        redis = False
+    return {"status": "ok" if database else "degraded", "app": settings.APP_NAME,
+            "database": database, "redis": redis}

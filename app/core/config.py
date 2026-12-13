@@ -1,43 +1,107 @@
-from dotenv import load_dotenv
-import os
+import logging
+import secrets
+from functools import cached_property
 
-load_dotenv()
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+logger = logging.getLogger(__name__)
 
 
-class Settings:
-    APP_NAME:                    str  = os.getenv("APP_NAME", "Jarvis")
-    DEBUG:                       bool = os.getenv("DEBUG", "false").lower() == "true"
-    GEMINI_API_KEY:              str  = os.getenv("GEMINI_API_KEY", "")
-    OPENAI_API_KEY:              str  = os.getenv("OPENAI_API_KEY", "")
-    DATABASE_URL:                str  = os.getenv("DATABASE_URL", "postgresql+asyncpg://jarvis:jarvis@localhost:5432/jarvis")
-    REDIS_URL:                   str  = os.getenv("REDIS_URL", "redis://localhost:6379")
+class Settings(BaseSettings):
+    """All configuration comes from the environment (or a local .env file)."""
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    APP_NAME: str = "Jarvis"
+    DEBUG:    bool = False
+    TIMEZONE: str = "America/Toronto"
+
+    # AI
+    OPENAI_API_KEY: str = ""
+    OPENAI_MODEL:   str = "gpt-4o-mini"
+
+    # Infrastructure
+    DATABASE_URL: str = "postgresql+asyncpg://jarvis:jarvis@localhost:5432/jarvis"
+    REDIS_URL:    str = "redis://localhost:6379"
 
     # Google Maps
-    GOOGLE_MAPS_API_KEY:         str  = os.getenv("GOOGLE_MAPS_API_KEY", "")
+    GOOGLE_MAPS_API_KEY: str = ""
+    DEFAULT_LOCATION:    str = "Toronto, ON"
 
-    # Google Calendar
-    GOOGLE_CALENDAR_CREDENTIALS: str  = os.getenv("GOOGLE_CALENDAR_CREDENTIALS", "")
-    GOOGLE_CALENDAR_ID:          str  = os.getenv("GOOGLE_CALENDAR_ID", "")
+    # Google Calendar — a shared service-account calendar, used when the user
+    # has not connected their own Google account.
+    GOOGLE_CALENDAR_CREDENTIALS: str = ""
+    GOOGLE_CALENDAR_ID:          str = ""
+
+    # Google OAuth (sign-in + per-user calendar access)
+    GOOGLE_CLIENT_ID:     str = ""
+    GOOGLE_CLIENT_SECRET: str = ""
+    GOOGLE_REDIRECT_URI:  str = "http://localhost:8000/auth/google/callback"
+    FRONTEND_URL:         str = "http://localhost:3000"
 
     # Twilio
-    TWILIO_ACCOUNT_SID:          str  = os.getenv("TWILIO_ACCOUNT_SID", "")
-    TWILIO_AUTH_TOKEN:           str  = os.getenv("TWILIO_AUTH_TOKEN", "")
-    TWILIO_PHONE_NUMBER:         str  = os.getenv("TWILIO_PHONE_NUMBER", "")
-    YOUR_PHONE_NUMBER:           str  = os.getenv("YOUR_PHONE_NUMBER", "")
+    TWILIO_ACCOUNT_SID:  str = ""
+    TWILIO_AUTH_TOKEN:   str = ""
+    TWILIO_PHONE_NUMBER: str = ""
+    VALIDATE_TWILIO_SIGNATURE: bool = True
+    # Safety valve: while set, every outbound call goes to this number instead
+    # of the business that was found.
+    TEST_BUSINESS_PHONE: str = ""
+    # Real businesses are only dialled when this is explicitly enabled.
+    ALLOW_REAL_BUSINESS_CALLS: bool = False
+    MAX_CALL_TURNS: int = 12
+    # Ask the user before any real call is placed.
+    REQUIRE_CALL_APPROVAL: bool = True
+    # How many businesses to try for one booking (the first + alternatives).
+    MAX_CALL_ATTEMPTS: int = 3
 
     # ElevenLabs
-    ELEVENLABS_API_KEY:          str  = os.getenv("ELEVENLABS_API_KEY", "")
-    ELEVENLABS_VOICE_ID:         str  = os.getenv("ELEVENLABS_VOICE_ID", "21m00Tcm4TlvDq8ikWAM")
+    ELEVENLABS_API_KEY:  str = ""
+    ELEVENLABS_VOICE_ID: str = "cjVigY5qzO86Huf0OWal"
+    AUDIO_DIR:           str = "/tmp/jarvis-audio"
 
-    
-    GOOGLE_CLIENT_ID:     str = os.getenv("GOOGLE_CLIENT_ID", "")
-    GOOGLE_CLIENT_SECRET: str = os.getenv("GOOGLE_CLIENT_SECRET", "")
-    # Must match an "Authorized redirect URI" in Google Cloud Console (exact string).
-    GOOGLE_REDIRECT_URI:  str = os.getenv("GOOGLE_REDIRECT_URI", "http://localhost:8000/auth/google/callback")
-    # Where the browser loads the React app. After Google OAuth, the API redirects here (use HTTPS if the
-    # OAuth callback was HTTPS and your browser blocks https→http redirects — e.g. same host on ngrok).
-    FRONTEND_URL:         str = os.getenv("FRONTEND_URL", "http://localhost:3000")
-    SECRET_KEY:           str = os.getenv("SECRET_KEY", "jarvis-secret-change-in-production")
+    # Public URL Twilio uses to reach the API. Falls back to NGROK_URL, then to
+    # asking the local ngrok agent.
+    PUBLIC_URL: str = ""
+    NGROK_URL:  str = ""
+    NGROK_API_URLS: str = "http://ngrok:4040,http://localhost:4040"
+
+    SECRET_KEY: str = ""
+    TOKEN_EXPIRE_DAYS: int = 30
+
+    @cached_property
+    def jwt_secret(self) -> str:
+        if self.SECRET_KEY:
+            return self.SECRET_KEY
+        logger.warning(
+            "SECRET_KEY is not set — using a random key. Sessions will not survive a restart."
+        )
+        return secrets.token_urlsafe(48)
+
+    @property
+    def cors_origins(self) -> list[str]:
+        origins = {self.FRONTEND_URL.rstrip("/"), "http://localhost:3000", "http://127.0.0.1:3000"}
+        return sorted(origins)
+
+    @property
+    def openai_configured(self) -> bool:
+        return bool(self.OPENAI_API_KEY)
+
+    @property
+    def maps_configured(self) -> bool:
+        return bool(self.GOOGLE_MAPS_API_KEY)
+
+    @property
+    def twilio_configured(self) -> bool:
+        return bool(self.TWILIO_ACCOUNT_SID and self.TWILIO_AUTH_TOKEN and self.TWILIO_PHONE_NUMBER)
+
+    @property
+    def service_calendar_configured(self) -> bool:
+        return bool(self.GOOGLE_CALENDAR_CREDENTIALS and self.GOOGLE_CALENDAR_ID)
+
+    @property
+    def google_oauth_configured(self) -> bool:
+        return bool(self.GOOGLE_CLIENT_ID and self.GOOGLE_CLIENT_SECRET)
 
 
 settings = Settings()

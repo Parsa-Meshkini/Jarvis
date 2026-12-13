@@ -1,228 +1,299 @@
+"""Phone-call tools: book, ask a question, reschedule, cancel.
+
+Each tool prepares the call details, then either places a real Twilio call
+(the conversation runs in app/services/call_flow.py via webhooks) or, without
+Twilio keys, returns a clearly simulated result.
+"""
 import asyncio
 import logging
-import os
-import time
+import uuid
+
+from app.agents.memory import build_user_context
 from app.core.config import settings
-import json
-import redis as redis_sync
+from app.core.public_url import get_public_url
+from app.database import AsyncSessionLocal
+from app.models import User
+from app.services import bookings, voice_calls, voices
+from app.tools.timeparse import friendly_time, parse_date
 
 logger = logging.getLogger(__name__)
 
-# Store active booking call state
-booking_calls: dict[str, dict] = {}
+RESERVATION_WORDS = {"table", "reservation", "dinner", "lunch", "brunch", "breakfast"}
+CALL_TOOLS = ("call_business", "ask_business", "get_quotes", "reschedule_booking", "cancel_booking")
 
-def _get_redis_client():
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
+
+async def _client_name(user_id: str | None) -> str:
+    context = await build_user_context(user_id)
+    if context.get("name"):
+        return context["name"]
+    if user_id:
+        try:
+            async with AsyncSessionLocal() as db:
+                user = await db.get(User, uuid.UUID(str(user_id)))
+                if user:
+                    return user.name.split()[0]
+        except (ValueError, TypeError):
+            pass
+    return ""
+
+
+def _destination(found_number: str | None) -> tuple[str | None, str]:
+    """Which number to dial, and why."""
+    if settings.TEST_BUSINESS_PHONE:
+        return settings.TEST_BUSINESS_PHONE, "your test number"
+    if found_number and settings.ALLOW_REAL_BUSINESS_CALLS:
+        return found_number, found_number
+    if found_number:
+        return None, "Calling real businesses is turned off — set ALLOW_REAL_BUSINESS_CALLS=true or TEST_BUSINESS_PHONE"
+    return None, "No phone number was found for this business"
+
+
+def _int(value) -> int | None:
     try:
-        url = settings.REDIS_URL.replace("redis://", "")
-        host, port = url.split(":")
-        return redis_sync.Redis(
-            host=host,
-            port=int(port),
-            decode_responses=True,
-            socket_connect_timeout=2,
-        )
-    except Exception:
+        return int(value) if value not in (None, "") else None
+    except (TypeError, ValueError):
         return None
 
 
-def _persist_call_owner_and_meta(call_sid: str, user_id: str | None, meta: dict) -> None:
-    """
-    Persist call ownership in Redis so the API (different process/container)
-    can enforce per-user isolation and still show live transcript.
-    """
-    if not user_id:
-        return
-    r = _get_redis_client()
-    if not r:
-        return
+def article(noun: str) -> str:
+    """'oil change' → 'an oil change', 'haircut' → 'a haircut'."""
+    return f"{'an' if noun[:1].lower() in 'aeiou' else 'a'} {noun}"
+
+
+def spoken_day(value: str | None) -> str:
     try:
-        r.setex(f"voice_owner:{call_sid}", 3600, str(user_id))
-        r.setex(f"voice_meta:{call_sid}", 3600, json.dumps(meta))
-    except Exception:
-        pass
+        day = parse_date(value)
+    except ValueError:
+        return value or "tomorrow"
+    return day.strftime("%a %b ") + str(day.day)
 
 
-async def call_business(params: dict = {}) -> dict:
-    name    = params.get("name") or params.get("salon_name", "the business")
-    phone   = params.get("phone_number") or os.getenv("TEST_BUSINESS_PHONE", "")
-    date    = params.get("date", "tomorrow")
-    time_   = params.get("time", params.get("time_preference", "afternoon"))
-    service = params.get("service", "haircut")
-    client_name = params.get("client_name", "my client")
+# ── Preparing a call ──────────────────────────────────────────────────────────
+
+async def prepare(tool: str, params: dict) -> dict:
+    """The call record fields for a tool invocation, or {"status": "error"/"skipped", ...}."""
     user_id = params.get("user_id")
+    common = {"user_id": user_id, "task_id": params.get("task_id"), "step_position": params.get("step_position")}
 
-    if not settings.TWILIO_ACCOUNT_SID:
+    if tool == "get_quotes":
+        found = [{"name": params.get("business_name"), "phone_number": params.get("phone_number"),
+                  "address": params.get("address")}] + list(params.get("alternatives") or [])
+        reachable = [p for p in found if p.get("name") and (p.get("phone_number") or settings.TEST_BUSINESS_PHONE)]
+        count = max(1, min(_int(params.get("count")) or 3, 5))
+        # Branches of one chain usually quote the same price — compare different businesses first.
+        seen, distinct, repeats = set(), [], []
+        for place in reachable:
+            key = place["name"].lower().strip()
+            (repeats if key in seen else distinct).append(place)
+            seen.add(key)
+        # A second branch of a chain adds nothing once there are two different businesses to compare.
+        places = (distinct if len(distinct) >= 2 else distinct + repeats)[:count]
+        question = (params.get("question") or "").strip()
+        if not places:
+            return {"status": "skipped", "message": "No places with a phone number to call"}
+        if not question:
+            return {"status": "error", "message": "No question to ask"}
+        first = places[0]
         return {
-            "status":  "simulated",
-            "message": f"[Simulated] Called {name} to book {service} on {date} at {time_}",
+            **common, "purpose": "quote", "question": question,
+            "service": params.get("service") or "quote",
+            "business_name": first["name"], "business_phone": first.get("phone_number"), "address": first.get("address"),
+            "date": params.get("date"), "time": friendly_time(params.get("time")),
+            "quote_queue": places[1:], "quotes": [], "quote_total": len(places), "alternatives": [],
         }
 
-    if not phone:
+    if tool in ("call_business", "ask_business"):
+        business = params.get("business_name") or params.get("name")
+        if not business:
+            return {"status": "skipped", "message": "No business was found to call"}
+        party = _int(params.get("party_size"))
+        fields = {
+            **common,
+            "business_name": business,
+            "business_phone": params.get("phone_number"),
+            "address": params.get("address"),
+            "date": params.get("date") or "tomorrow",
+            "time": friendly_time(params.get("time") or params.get("time_preference")) or "afternoon",
+            "alternatives": params.get("alternatives") or [],
+            "attempt": _int(params.get("attempt")) or 1,
+        }
+        if tool == "ask_business":
+            question = (params.get("question") or "").strip()
+            if not question:
+                return {"status": "error", "message": "No question to ask"}
+            return {**fields, "purpose": "inquire", "question": question, "alternatives": []}
+        service = (params.get("service") or "").lower()
+        # Only restaurant tables are reservations — the planner sometimes adds party_size to haircuts.
+        kind = "reservation" if params.get("kind") == "reservation" or service in RESERVATION_WORDS else "appointment"
+        party = party if kind == "reservation" else None
         return {
-            "status":  "skipped",
-            "message": "No phone number provided",
+            **fields,
+            "purpose": "book",
+            "kind": kind,
+            "party_size": party,
+            "service": params.get("service") or ("table" if kind == "reservation" else "appointment"),
+            "notes": params.get("notes"),
+            "repeat_every_weeks": _int(params.get("repeat_every_weeks")),
+            "series_id": params.get("series_id"),
         }
 
-    try:
-        loop   = asyncio.get_event_loop()
-        result = await loop.run_in_executor(
-            None, _make_negotiation_call,
-            name, phone, date, time_, service, client_name, user_id
-        )
-        return result
-    except Exception as exc:
-        logger.error(f"Call failed: {exc}")
-        return {"status": "failed", "message": str(exc)}
+    # Reschedule / cancel act on a booking Jarvis made earlier.
+    booking = await bookings.find_booking(user_id, params.get("booking_id"), params.get("query") or params.get("service"))
+    if booking is None:
+        what = params.get("query") or params.get("service") or "that"
+        return {"status": "error", "message": f"I couldn't find an upcoming booking matching “{what}”"}
+    fields = {
+        **common,
+        "booking_id": str(booking.id),
+        "business_name": booking.business_name,
+        "business_phone": booking.business_phone,
+        "address": booking.address,
+        "service": booking.service,
+        "kind": booking.kind,
+        "party_size": booking.party_size,
+        "original_date": booking.date,
+        "original_time": booking.time,
+        "calendar_event_id": booking.calendar_event_id,
+        "alternatives": [],
+    }
+    if tool == "cancel_booking":
+        return {**fields, "purpose": "cancel", "date": booking.date, "time": booking.time}
+    return {**fields, "purpose": "reschedule",
+            "date": params.get("date") or booking.date,
+            "time": friendly_time(params.get("time") or params.get("time_range")) or booking.time}
 
 
-def _make_negotiation_call(
-    name: str, phone: str, date: str,
-    time_: str, service: str, client_name: str, user_id: str | None = None
-) -> dict:
+def describe(call: dict) -> str:
+    """One sentence for the approval card."""
+    business, day = call["business_name"], spoken_day(call.get("date"))
+    purpose = call["purpose"]
+    if purpose == "inquire":
+        return f"Call {business} and ask: “{call['question']}”"
+    if purpose == "quote":
+        names = [business] + [q["name"] for q in call.get("quote_queue", [])]
+        listed = ", ".join(names[:-1]) + f" and {names[-1]}" if len(names) > 1 else names[0]
+        return f"Call {listed} one after another and ask: “{call['question']}”"
+    if purpose == "cancel":
+        return f"Call {business} to cancel your {call['service']} on {spoken_day(call['original_date'])} at {call['original_time']}"
+    if purpose == "reschedule":
+        return (f"Call {business} to move your {call['service']} from {spoken_day(call['original_date'])} "
+                f"to {day}, {call['time']}")
+    if call.get("kind") == "reservation":
+        return f"Call {business} to reserve a table for {call.get('party_size') or 2} on {day}, {call['time']}"
+    return f"Call {business} to book {article(call['service'])} on {day}, {call['time']}"
+
+
+async def preview(tool: str, params: dict) -> dict:
+    """What the call would do, shown to the user before it is placed."""
+    call = await prepare(tool, params)
+    if "purpose" not in call:
+        return call
+    to_number, reason = _destination(call.get("business_phone"))
+    if not to_number:
+        return {"status": "skipped", "business": call["business_name"], "message": reason}
+    names = [a.get("name") for a in call.get("alternatives", []) if a.get("name")]
+    return {
+        "status": "awaiting_approval",
+        "business": call["business_name"],
+        "address": call.get("address"),
+        "dialing": reason,
+        "alternatives": names[: settings.MAX_CALL_ATTEMPTS - 1],
+        "message": describe(call),
+    }
+
+
+# ── Placing a call ────────────────────────────────────────────────────────────
+
+async def place_call(**fields) -> dict:
+    business = fields["business_name"]
+    to_number, reason = _destination(fields.get("business_phone"))
+    if not to_number:
+        return {"status": "skipped", "business": business, "message": reason}
+    public_url = await get_public_url()
+    if not public_url:
+        return {"status": "error", "business": business,
+                "message": "No public URL for Twilio webhooks — set PUBLIC_URL or run ngrok"}
+
+    call = await voice_calls.create_call(**fields, to_number=to_number,
+                                         client_name=await _client_name(fields.get("user_id")),
+                                         voice=await voices.voice_for(fields.get("user_id")))
+    cid = call["call_id"]
+
     from twilio.rest import Client
 
-    client = Client(settings.TWILIO_ACCOUNT_SID, settings.TWILIO_AUTH_TOKEN)
-
-    # Get ngrok URL for webhook callbacks
-    ngrok_url = os.getenv("NGROK_URL", "")
-    if not ngrok_url:
-        logger.warning("No NGROK_URL — using one-way call")
-        return _make_one_way_call(client, name, phone, date, time_, service)
-
-    # Store call context so the webhook can access it
-    call_context = {
-        "business_name": name,
-        "date":          date,
-        "time":          time_,
-        "service":       service,
-        "client_name":   client_name,
-        "user_id":       user_id,
-        "transcript":    [],
-        "status":        "calling",
-        "booked_time":   None,
-    }
-
-    # Initial TwiML — Jarvis speaks the opening and listens for response
-    opening = (
-        f"Hello, my name is Jarvis and I am calling on behalf of "
-        f"my client {client_name} to book a {service} appointment. "
-        f"I would like to schedule this for {date}. "
-        f"Do you have any availability in the {time_}?"
-    )
-
-    action = f"{ngrok_url}/voice/booking-respond"
-    if user_id:
-        action = f"{action}?uid={user_id}"
-
-    twiml = _build_gather_twiml(
-        text=opening,
-        action_url=action,
-        voice_id=settings.ELEVENLABS_VOICE_ID,
-    )
-
-    # Make the outbound call
-    call = client.calls.create(
-        twiml=twiml,
-        to=phone,
-        from_=settings.TWILIO_PHONE_NUMBER,
-        record=True,
-    )
-
-    # Store context keyed by call SID
-    booking_calls[call.sid] = call_context
-    _persist_call_owner_and_meta(
-        call_sid=call.sid,
-        user_id=user_id,
-        meta={"business_name": name, "status": "calling"},
-    )
-
-    logger.info(f"Negotiation call started: {call.sid} to {phone}")
-
-    # Wait for call to progress
-    time.sleep(5)
-    updated = client.calls(call.sid).fetch()
-
-    return {
-        "status":    "calling",
-        "call_sid":  call.sid,
-        "to":        phone,
-        "business":  name,
-        "message":   f"Calling {name} — Jarvis will negotiate and report back",
-    }
-
-
-def _make_one_way_call(client, name, phone, date, time_, service):
-    """Fallback when no ngrok URL available."""
-    call = client.calls.create(
-        twiml=f"""<Response>
-    <Say voice="Polly.Joanna-Neural" rate="90%">
-        Hello, my name is Jarvis calling to book a {service} at {name}
-        for {date} in the {time_}.
-        Please call back this number to confirm. Thank you.
-    </Say>
-</Response>""",
-        to=phone,
-        from_=settings.TWILIO_PHONE_NUMBER,
-    )
-    return {"status": "called", "call_sid": call.sid, "message": f"Called {name}"}
-
-
-def _build_gather_twiml(text: str, action_url: str, voice_id: str = "") -> str:
-    """Build TwiML that speaks and then listens for a response."""
-
-    # Try ElevenLabs
-    audio_url = _generate_audio(text)
-    safe_text = text.replace("&", "and").replace("<", "").replace(">", "").replace('"', "")
-
-    if audio_url:
-        speech_block = f"<Play>{audio_url}</Play>"
-    else:
-        speech_block = f'<Say voice="Polly.Joanna-Neural" rate="90%">{safe_text}</Say>'
-
-    return f"""<?xml version="1.0" encoding="UTF-8"?>
-<Response>
-    <Gather input="speech"
-            action="{action_url}"
-            method="POST"
-            speechTimeout="3"
-            speechModel="phone_call"
-            enhanced="true"
-            language="en-US">
-        {speech_block}
-    </Gather>
-    <Redirect method="POST">{action_url}?no_input=true</Redirect>
-</Response>"""
-
-
-def _generate_audio(text: str) -> str | None:
-    """Generate ElevenLabs audio, return public URL or None."""
-    try:
-        if not settings.ELEVENLABS_API_KEY:
-            return None
-        ngrok_url = os.getenv("NGROK_URL", "")
-        if not ngrok_url:
-            return None
-
-        from elevenlabs.client import ElevenLabs
-        import hashlib
-
-        client   = ElevenLabs(api_key=settings.ELEVENLABS_API_KEY)
-        voice_id = settings.ELEVENLABS_VOICE_ID or "cjVigY5qzO86Huf0OWal"
-
-        audio    = client.text_to_speech.convert(
-            text=text,
-            voice_id=voice_id,
-            model_id="eleven_flash_v2_5",
+    def dial():
+        return Client(settings.TWILIO_ACCOUNT_SID, settings.TWILIO_AUTH_TOKEN).calls.create(
+            to=to_number,
+            from_=settings.TWILIO_PHONE_NUMBER,
+            url=f"{public_url}/voice/outbound?cid={cid}",
+            method="POST",
+            status_callback=f"{public_url}/voice/status-callback?cid={cid}",
+            status_callback_event=["initiated", "ringing", "answered", "completed"],
+            status_callback_method="POST",
         )
 
-        filename = f"booking_{hashlib.md5(text.encode()).hexdigest()[:8]}.mp3"
-        filepath = f"/tmp/{filename}"
-
-        with open(filepath, "wb") as f:
-            for chunk in audio:
-                f.write(chunk)
-
-        return f"{ngrok_url}/voice/audio/{filename}"
+    try:
+        twilio_call = await asyncio.to_thread(dial)
     except Exception as exc:
-        logger.error(f"ElevenLabs error: {exc}")
-        return None
+        logger.error("Twilio call failed: %s", exc)
+        await voice_calls.update_call(cid, status="failed")
+        return {"status": "error", "business": business, "message": f"Could not place the call: {exc}"}
+
+    await voice_calls.update_call(cid, call_sid=twilio_call.sid, status="calling")
+    logger.info("Calling %s (%s) — call %s", business, fields["purpose"], cid)
+    return {"status": "calling", "call_id": cid, "business": business,
+            "message": f"Calling {business} now — follow along in Calls"}
+
+
+async def _simulate(call: dict) -> dict:
+    business, purpose = call["business_name"], call["purpose"]
+    base = {"simulated": True, "business": business}
+    if purpose == "quote":
+        names = [business] + [q["name"] for q in call.get("quote_queue", [])]
+        quotes = [{"business": n, "price": f"${55 + 10 * i}", "earliest": "tomorrow morning", "status": "quoted",
+                   "answer": "(simulated quote)"} for i, n in enumerate(names)]
+        return {**base, "status": "quoted", "quotes": quotes,
+                "message": f"Simulated quotes from {len(quotes)} places — set Twilio keys to really call"}
+    if purpose == "inquire":
+        return {**base, "status": "answered", "answer": "(simulated) Yes, they can help with that.",
+                "message": f"Simulated call — set Twilio keys to really ask {business}"}
+    if purpose == "cancel":
+        await bookings.update_booking(call["booking_id"], status="cancelled")
+        return {**base, "status": "cancelled", "message": f"Simulated cancellation with {business}"}
+    if purpose == "reschedule":
+        await bookings.update_booking(call["booking_id"], date=call["date"], time=call["time"])
+        return {**base, "status": "booked", "booked_time": call["time"], "date": call["date"],
+                "message": f"Simulated reschedule with {business}"}
+    return {**base, "status": "booked", "booked_time": call["time"], "date": call["date"],
+            "message": f"Simulated: {describe(call)} — set Twilio keys for real calls"}
+
+
+async def _run(tool: str, params: dict) -> dict:
+    call = await prepare(tool, params)
+    if "purpose" not in call:
+        return call
+    if not settings.twilio_configured:
+        return await _simulate(call)
+    return await place_call(**call)
+
+
+async def call_business(params: dict) -> dict:
+    return await _run("call_business", params)
+
+
+async def get_quotes(params: dict) -> dict:
+    return await _run("get_quotes", params)
+
+
+async def ask_business(params: dict) -> dict:
+    return await _run("ask_business", params)
+
+
+async def reschedule_booking(params: dict) -> dict:
+    return await _run("reschedule_booking", params)
+
+
+async def cancel_booking(params: dict) -> dict:
+    return await _run("cancel_booking", params)

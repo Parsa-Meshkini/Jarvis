@@ -1,0 +1,261 @@
+from datetime import date, time
+
+import httpx
+import pytest
+import respx
+
+from app.agents.executor import execute_plan
+from app.core.config import settings
+from app.tools import calling
+from app.tools.search_tool import search_places
+from app.tools.timeparse import find_offered_time, parse_date, parse_time, time_window
+
+FRIDAY = date(2026, 12, 11)
+
+
+# ── timeparse ─────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("text, expected", [
+    ("today", FRIDAY),
+    ("tomorrow", date(2026, 12, 12)),
+    ("2026-12-20", date(2026, 12, 20)),
+    ("monday", date(2026, 12, 14)),
+    ("friday", date(2026, 12, 18)),          # same weekday means next week
+    ("next tuesday", date(2026, 12, 15)),
+    ("December 24", date(2026, 12, 24)),
+    ("jan 3", date(2027, 1, 3)),              # already passed this year → next year
+    (None, date(2026, 12, 12)),
+])
+def test_parse_date(text, expected):
+    assert parse_date(text, today=FRIDAY) == expected
+
+
+def test_parse_date_rejects_nonsense():
+    with pytest.raises(ValueError):
+        parse_date("whenever", today=FRIDAY)
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("14:30", time(14, 30)), ("2pm", time(14)), ("2:30 PM", time(14, 30)), ("12am", time(0)),
+    ("12pm", time(12)), ("at 3", time(15)), ("9", time(9)), ("10:15", time(10, 15)),
+    ("afternoon", time(14)), ("morning", time(10)), ("noon", time(12)), ("", time(14)), ("soon", time(14)),
+])
+def test_parse_time(text, expected):
+    assert parse_time(text) == expected
+
+
+def test_time_window_and_offered_time():
+    assert time_window("afternoon") == (time(12), time(17))
+    assert time_window("15:00") == (time(15), time(16))
+    assert time_window("") == (time(8), time(21))
+    assert find_offered_time("We have 2pm or 3:30pm open") == "2pm"
+    assert find_offered_time("how about 3:30 p.m.?") == "3:30pm"
+    assert find_offered_time("we're open until late") is None
+
+
+# ── search ────────────────────────────────────────────────────────────────────
+
+async def test_search_without_key_is_clearly_simulated():
+    result = await search_places({"query": "dentist"})
+    assert result["simulated"] is True
+    assert result["location"] == settings.DEFAULT_LOCATION
+    assert result["top_pick"]["name"] == "Sample Dentist Co."
+
+
+async def test_search_uses_places_api_new(monkeypatch):
+    monkeypatch.setattr(settings, "GOOGLE_MAPS_API_KEY", "key")
+    with respx.mock:
+        route = respx.post("https://places.googleapis.com/v1/places:searchText").mock(
+            return_value=httpx.Response(200, json={"places": [{
+                "id": "p1", "displayName": {"text": "Throne Barbershop"}, "formattedAddress": "1 Queen St",
+                "rating": 4.8, "userRatingCount": 300, "internationalPhoneNumber": "+1 416-555-0100",
+                "currentOpeningHours": {"openNow": True}, "googleMapsUri": "https://maps.google.com/?cid=1",
+            }]}))
+        result = await search_places({"query": "barber", "location": "Toronto"})
+    assert route.calls[0].request.headers["X-Goog-Api-Key"] == "key"
+    assert result["top_pick"] == {
+        "name": "Throne Barbershop", "address": "1 Queen St", "rating": 4.8, "reviews": 300,
+        "phone_number": "+1 416-555-0100", "open_now": True, "maps_url": "https://maps.google.com/?cid=1",
+        "place_id": "p1",
+    }
+
+
+async def test_search_falls_back_to_legacy_api(monkeypatch):
+    monkeypatch.setattr(settings, "GOOGLE_MAPS_API_KEY", "key")
+    with respx.mock:
+        respx.post("https://places.googleapis.com/v1/places:searchText").mock(
+            return_value=httpx.Response(403, json={"error": {"status": "PERMISSION_DENIED"}}))
+        respx.get("https://maps.googleapis.com/maps/api/geocode/json").mock(return_value=httpx.Response(
+            200, json={"status": "OK", "results": [{"geometry": {"location": {"lat": 43.6, "lng": -79.4}}}]}))
+        respx.get("https://maps.googleapis.com/maps/api/place/nearbysearch/json").mock(return_value=httpx.Response(
+            200, json={"status": "OK", "results": [{"name": "Legacy Cuts", "vicinity": "2 King St", "place_id": "L1",
+                                                     "rating": 4.5, "opening_hours": {"open_now": False}}]}))
+        respx.get("https://maps.googleapis.com/maps/api/place/details/json").mock(return_value=httpx.Response(
+            200, json={"result": {"formatted_phone_number": "(416) 555-0199"}}))
+        result = await search_places({"query": "barber", "location": "Toronto"})
+    assert result["top_pick"]["name"] == "Legacy Cuts"
+    assert result["top_pick"]["phone_number"] == "(416) 555-0199"
+    assert result["top_pick"]["open_now"] is False
+
+
+async def test_search_reports_bad_location(monkeypatch):
+    monkeypatch.setattr(settings, "GOOGLE_MAPS_API_KEY", "key")
+    with respx.mock:
+        respx.post("https://places.googleapis.com/v1/places:searchText").mock(return_value=httpx.Response(403))
+        respx.get("https://maps.googleapis.com/maps/api/geocode/json").mock(
+            return_value=httpx.Response(200, json={"status": "ZERO_RESULTS", "results": []}))
+        with pytest.raises(RuntimeError, match="Could not find the location"):
+            await search_places({"query": "barber", "location": "Atlantis"})
+
+
+# ── calling ───────────────────────────────────────────────────────────────────
+
+class FakeTwilio:
+    placed: list[dict] = []
+
+    def __init__(self, *args):
+        self.calls = self
+
+    def create(self, **kwargs):
+        FakeTwilio.placed.append(kwargs)
+        return type("Call", (), {"sid": "CA123"})()
+
+
+@pytest.fixture
+def twilio(monkeypatch):
+    monkeypatch.setattr(settings, "TWILIO_ACCOUNT_SID", "AC1")
+    monkeypatch.setattr(settings, "TWILIO_AUTH_TOKEN", "token")
+    monkeypatch.setattr(settings, "TWILIO_PHONE_NUMBER", "+15550001111")
+    import twilio.rest
+    monkeypatch.setattr(twilio.rest, "Client", FakeTwilio)
+    FakeTwilio.placed = []
+    return FakeTwilio
+
+
+async def test_real_businesses_are_not_called_by_default(twilio):
+    result = await calling.call_business({"business_name": "Throne", "phone_number": "+14165550100"})
+    assert result["status"] == "skipped"
+    assert "ALLOW_REAL_BUSINESS_CALLS" in result["message"]
+    assert twilio.placed == []
+
+
+async def test_test_number_overrides_business_number(twilio, monkeypatch):
+    monkeypatch.setattr(settings, "TEST_BUSINESS_PHONE", "+15559998888")
+    result = await calling.call_business({"business_name": "Throne", "phone_number": "+14165550100",
+                                          "service": "haircut", "task_id": "t1"})
+    assert result["status"] == "calling"
+    placed = twilio.placed[0]
+    assert placed["to"] == "+15559998888"
+    assert placed["url"] == f"https://jarvis.example.test/voice/outbound?cid={result['call_id']}"
+    assert "status-callback" in placed["status_callback"]
+
+    from app.services import voice_calls
+    call = await voice_calls.get_call(result["call_id"])
+    assert call["call_sid"] == "CA123" and call["task_id"] == "t1" and call["service"] == "haircut"
+
+
+async def test_call_needs_public_url(twilio, monkeypatch):
+    monkeypatch.setattr(settings, "TEST_BUSINESS_PHONE", "+15559998888")
+    monkeypatch.setattr(settings, "PUBLIC_URL", "")
+    monkeypatch.setattr(settings, "NGROK_API_URLS", "")
+    result = await calling.call_business({"business_name": "Throne"})
+    assert result["status"] == "error" and "PUBLIC_URL" in result["message"]
+
+
+# ── executor gating ───────────────────────────────────────────────────────────
+
+async def test_calendar_add_waits_for_a_real_call(twilio, monkeypatch):
+    monkeypatch.setattr(settings, "TEST_BUSINESS_PHONE", "+15559998888")
+    monkeypatch.setattr(settings, "REQUIRE_CALL_APPROVAL", False)
+    plan = {"steps": [
+        {"tool": "search_places", "params": {"query": "barber"}},
+        {"tool": "call_business", "params": {"service": "haircut"}},
+        {"tool": "add_to_calendar", "params": {}},
+    ]}
+    result = await execute_plan(plan, user_id=None)
+    statuses = [r["status"] for r in result["results"]]
+    assert statuses == ["completed", "completed", "deferred"]
+    assert result["results"][1]["output"]["status"] == "calling"
+    assert result["status"] == "completed"
+
+
+async def test_nothing_to_add_when_call_was_skipped(twilio):
+    plan = {"steps": [
+        {"tool": "call_business", "params": {"business_name": "Throne", "phone_number": "+14165550100"}},
+        {"tool": "add_to_calendar", "params": {}},
+    ]}
+    result = await execute_plan(plan, user_id=None)
+    assert [r["status"] for r in result["results"]] == ["skipped", "skipped"]
+    assert "ALLOW_REAL_BUSINESS_CALLS" in result["results"][0]["output"]["message"]
+    assert result["status"] == "failed"
+
+
+async def test_tool_exceptions_become_failed_steps(monkeypatch):
+    async def boom(params):
+        raise RuntimeError("maps exploded")
+    import app.agents.executor as executor
+    monkeypatch.setitem(executor.TOOLS, "search_places", boom)
+    result = await execute_plan({"steps": [{"tool": "search_places", "params": {}},
+                                           {"tool": "check_calendar", "params": {"date": "today"}}]}, user_id=None)
+    assert result["results"][0]["status"] == "failed"
+    assert result["results"][0]["output"]["message"] == "maps exploded"
+    assert result["status"] == "partial"
+
+
+async def test_real_calls_pause_for_approval(twilio, monkeypatch):
+    monkeypatch.setattr(settings, "TEST_BUSINESS_PHONE", "+15559998888")
+    plan = {"steps": [
+        {"tool": "search_places", "params": {"query": "barber"}},
+        {"tool": "call_business", "params": {"service": "haircut", "date": "2026-12-15", "time": "afternoon"}},
+        {"tool": "add_to_calendar", "params": {}},
+    ]}
+    paused = await execute_plan(plan, user_id=None)
+    assert paused["status"] == "awaiting_approval" and paused["paused_at"] == 1
+    assert len(paused["results"]) == 2 and twilio.placed == []
+    assert paused["results"][1]["output"]["message"] == "Call Sample Barber Co. to book a haircut on Tue Dec 15, afternoon"
+
+    resumed = await execute_plan(plan, user_id=None, start_at=1, facts=paused["facts"], approved=True)
+    assert [r["status"] for r in resumed["results"]] == ["completed", "deferred"]
+    assert twilio.placed[0]["to"] == "+15559998888"
+
+
+async def test_restaurant_reservation_is_a_reservation(monkeypatch):
+    result = await calling.call_business({"business_name": "Pai", "service": "table", "party_size": "4", "date": "2026-12-15", "time": "7pm"})
+    assert result["simulated"] and "reserve a table for 4 on Tue Dec 15, 7pm" in result["message"]
+
+
+def test_placeholders_are_not_read_as_times():
+    assert time_window("HH:00") == (time(8), time(21))
+    assert time_window("HH:MM") == (time(8), time(21))
+
+
+def test_friendly_time():
+    from app.tools.timeparse import friendly_time
+    assert friendly_time("19:00") == "7pm"
+    assert friendly_time("14:30") == "2:30pm"
+    assert friendly_time("09:00") == "9am"
+    assert friendly_time("afternoon") == "afternoon"
+
+
+def test_planner_prompt_lists_real_dates(monkeypatch):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    import app.agents.planner as planner
+    monkeypatch.setattr(planner, "now", lambda: datetime(2026, 12, 12, 18, 0, tzinfo=ZoneInfo("America/Toronto")))
+    prompt = planner._system_prompt()
+    assert "- Friday Dec 18: 2026-12-18" in prompt
+    assert "- Sunday Dec 13: 2026-12-13 (tomorrow)" in prompt
+
+
+async def test_quotes_prefer_different_businesses(monkeypatch):
+    monkeypatch.setattr(settings, "TEST_BUSINESS_PHONE", "+15559998888")
+    from app.tools.calling import describe, prepare
+    chain = lambda i: {"name": "Great Canadian Oil Change", "phone_number": f"+1613555000{i}"}  # noqa: E731
+    call = await prepare("get_quotes", {
+        "business_name": "Great Canadian Oil Change", "phone_number": "+16135550000", "question": "How much?",
+        "alternatives": [chain(1), chain(2), {"name": "Mr. Lube", "phone_number": "+16135550003"},
+                         {"name": "Jiffy", "phone_number": "+16135550004"}]})
+    names = [call["business_name"]] + [q["name"] for q in call["quote_queue"]]
+    assert names == ["Great Canadian Oil Change", "Mr. Lube", "Jiffy"]
+    assert describe(call) == "Call Great Canadian Oil Change, Mr. Lube and Jiffy one after another and ask: “How much?”"

@@ -1,20 +1,13 @@
-export default function Logo({ size = 'md', showText = true }) {
-  const sizes = {
-    sm: 'w-7 h-7',
-    md: 'w-10 h-10',
-    lg: 'w-14 h-14',
-  }
+import { Link } from 'react-router-dom'
 
-  return (
-    <div className="flex items-center gap-3">
-      <img
-        src="/jarvis-logo.svg"
-        alt="Jarvis"
-        className={`${sizes[size]} rounded-xl object-cover`}
-      />
-      {showText && (
-        <span className="font-display text-jarvis-text text-xl">Jarvis</span>
-      )}
-    </div>
+const SIZES = { sm: 'h-7 w-7', md: 'h-9 w-9', lg: 'h-14 w-14' }
+
+export default function Logo({ size = 'md', withText = true, to = '/' }) {
+  const content = (
+    <span className="inline-flex items-center gap-2.5">
+      <img src="/jarvis-logo.svg" alt="" className={`${SIZES[size]} rounded-xl`} />
+      {withText && <span className="font-display text-lg font-bold tracking-tight text-ink-100">Jarvis</span>}
+    </span>
   )
+  return to ? <Link to={to} aria-label="Jarvis home">{content}</Link> : content
 }

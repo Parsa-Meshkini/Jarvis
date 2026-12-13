@@ -1,175 +1,216 @@
+"""check_calendar / add_to_calendar — Google Calendar.
+
+Credentials, in order of preference:
+1. The user's own Google account (refresh token saved at Google sign-in) → their primary calendar.
+2. The shared service account (GOOGLE_CALENDAR_CREDENTIALS + GOOGLE_CALENDAR_ID).
+3. Neither → simulated results, clearly marked.
+"""
 import asyncio
 import json
 import logging
+import uuid
 from datetime import datetime, timedelta
+from typing import Any
+
 from app.core.config import settings
+from app.database import AsyncSessionLocal
+from app.models import User
+from app.tools.timeparse import parse_date, parse_time, time_window, tz
 
 logger = logging.getLogger(__name__)
 
 SCOPES = ["https://www.googleapis.com/auth/calendar"]
 
 
-def _get_service():
-    """Build an authenticated Google Calendar client."""
-    from google.oauth2 import service_account
+async def _user_refresh_token(user_id: str | None) -> str | None:
+    if not user_id or not settings.google_oauth_configured:
+        return None
+    try:
+        async with AsyncSessionLocal() as db:
+            user = await db.get(User, uuid.UUID(str(user_id)))
+            return user.google_refresh_token if user else None
+    except (ValueError, TypeError):
+        return None
+
+
+async def _calendar(user_id: str | None) -> tuple[Any, str, str] | None:
+    """(service, calendar_id, source) or None when no calendar is configured."""
     from googleapiclient.discovery import build
 
-    creds_dict = json.loads(settings.GOOGLE_CALENDAR_CREDENTIALS)
-    creds = service_account.Credentials.from_service_account_info(
-        creds_dict, scopes=SCOPES
-    )
-    return build("calendar", "v3", credentials=creds)
+    refresh_token = await _user_refresh_token(user_id)
+    if refresh_token:
+        from google.oauth2.credentials import Credentials
 
-
-def _is_configured() -> bool:
-    return bool(
-        settings.GOOGLE_CALENDAR_CREDENTIALS and
-        settings.GOOGLE_CALENDAR_ID and
-        settings.GOOGLE_CALENDAR_CREDENTIALS != ""
-    )
-
-
-async def check_calendar(params: dict = {}) -> dict:
-    """Check real Google Calendar for availability."""
-    date_str   = params.get("date", "tomorrow")
-    time_range = params.get("time_range", params.get("time_preference", "afternoon"))
-
-    if not _is_configured():
-        return {
-            "status":    "success",
-            "available": True,
-            "message":   f"[Stub] Calendar checked: free on {date_str} {time_range}",
-            "note":      "Add GOOGLE_CALENDAR_CREDENTIALS to .env for real calendar",
-        }
-
-    try:
-        # Parse natural date strings
-        if date_str.lower() == "tomorrow":
-            date = datetime.now() + timedelta(days=1)
-        elif date_str.lower() == "today":
-            date = datetime.now()
-        else:
-            date = datetime.strptime(date_str, "%Y-%m-%d")
-
-        time_min = date.replace(hour=0, minute=0, second=0).isoformat() + "Z"
-        time_max = date.replace(hour=23, minute=59, second=59).isoformat() + "Z"
-
-        loop   = asyncio.get_event_loop()
-        events = await loop.run_in_executor(
-            None, _fetch_events, time_min, time_max
+        creds = Credentials(
+            token=None,
+            refresh_token=refresh_token,
+            client_id=settings.GOOGLE_CLIENT_ID,
+            client_secret=settings.GOOGLE_CLIENT_SECRET,
+            token_uri="https://oauth2.googleapis.com/token",
+            scopes=SCOPES,
         )
+        return build("calendar", "v3", credentials=creds, cache_discovery=False), "primary", "google_account"
 
-        busy = [
-            {
-                "title": e.get("summary", "Busy"),
-                "start": e["start"].get("dateTime", e["start"].get("date")),
-                "end":   e["end"].get("dateTime",   e["end"].get("date")),
-            }
-            for e in events
-        ]
+    if settings.service_calendar_configured:
+        from google.oauth2 import service_account
 
-        return {
-            "status":     "success",
-            "date":       date_str,
-            "time_range": time_range,
-            "available":  len(busy) == 0,
-            "busy_slots": busy,
-            "message":    f"{'Free' if len(busy) == 0 else f'{len(busy)} events'} on {date_str}",
-        }
-
-    except Exception as exc:
-        logger.error(f"Calendar check failed: {exc}")
-        return {"status": "error", "message": str(exc), "available": True}
-
-
-def _fetch_events(time_min: str, time_max: str) -> list:
-    service = _get_service()
-    result  = (
-        service.events()
-        .list(
-            calendarId=settings.GOOGLE_CALENDAR_ID,
-            timeMin=time_min,
-            timeMax=time_max,
-            singleEvents=True,
-            orderBy="startTime",
+        creds = service_account.Credentials.from_service_account_info(
+            json.loads(settings.GOOGLE_CALENDAR_CREDENTIALS), scopes=SCOPES
         )
-        .execute()
-    )
-    return result.get("items", [])
+        return build("calendar", "v3", credentials=creds, cache_discovery=False), settings.GOOGLE_CALENDAR_ID, "service_account"
+
+    return None
 
 
-async def add_to_calendar(params: dict = {}) -> dict:
-    """Add a real event to Google Calendar."""
-    title = params.get("title") or params.get("event_details", "Appointment")
-    date  = params.get("date", "tomorrow")
-    time  = params.get("time", params.get("time_preference", "14:00"))
-    name  = params.get("name") or params.get("salon_name", "")
+def _event_bounds(event: dict) -> tuple[datetime, datetime]:
+    def parse(part: dict) -> datetime:
+        if "dateTime" in part:
+            return datetime.fromisoformat(part["dateTime"].replace("Z", "+00:00"))
+        # All-day event
+        return datetime.fromisoformat(part["date"]).replace(tzinfo=tz())
+    return parse(event["start"]), parse(event["end"])
 
-    if name and name not in title:
-        title = f"{title} at {name}"
 
-    if not _is_configured():
-        return {
-            "status":  "success",
-            "message": f"[Stub] '{title}' added to calendar on {date} at {time}",
-            "note":    "Add GOOGLE_CALENDAR_CREDENTIALS to .env for real calendar",
-        }
-
+async def check_calendar(params: dict) -> dict:
+    window_label = params.get("time_range") or params.get("time") or params.get("time_preference") or ""
     try:
-        # Parse date
-        if date.lower() == "tomorrow":
-            event_date = datetime.now() + timedelta(days=1)
-        elif date.lower() == "today":
-            event_date = datetime.now()
-        else:
-            event_date = datetime.strptime(date, "%Y-%m-%d")
-
-        # Parse time
-        try:
-            if ":" in str(time):
-                hour, minute = str(time).split(":")
-                event_date = event_date.replace(hour=int(hour), minute=int(minute), second=0)
-            elif time in ("morning", "am"):
-                event_date = event_date.replace(hour=10, minute=0, second=0)
-            elif time in ("afternoon", "pm"):
-                event_date = event_date.replace(hour=14, minute=0, second=0)
-            elif time == "evening":
-                event_date = event_date.replace(hour=18, minute=0, second=0)
-            else:
-                event_date = event_date.replace(hour=14, minute=0, second=0)
-        except Exception:
-            event_date = event_date.replace(hour=14, minute=0, second=0)
-
-        end_date = event_date + timedelta(hours=1)
-
-        event_body = {
-            "summary": title,
-            "start":   {"dateTime": event_date.isoformat(), "timeZone": "America/Toronto"},
-            "end":     {"dateTime": end_date.isoformat(),   "timeZone": "America/Toronto"},
-            "description": "Booked by Jarvis AI assistant",
-        }
-
-        loop    = asyncio.get_event_loop()
-        created = await loop.run_in_executor(None, _create_event, event_body)
-
-        return {
-            "status":   "created",
-            "event_id": created.get("id"),
-            "title":    title,
-            "start":    event_date.isoformat(),
-            "link":     created.get("htmlLink"),
-            "message":  f"'{title}' added to your Google Calendar",
-        }
-
-    except Exception as exc:
-        logger.error(f"Calendar create failed: {exc}")
+        day = parse_date(params.get("date"))
+    except ValueError as exc:
         return {"status": "error", "message": str(exc)}
+    start_t, end_t = time_window(window_label)
+    window_start = datetime.combine(day, start_t, tzinfo=tz())
+    window_end = datetime.combine(day, end_t, tzinfo=tz())
+    window_text = f"{day.isoformat()} {start_t:%H:%M}–{end_t:%H:%M}"
+
+    calendar = await _calendar(params.get("user_id"))
+    if calendar is None:
+        return {
+            "status": "success", "simulated": True, "available": True,
+            "date": day.isoformat(), "time_range": window_label or "day", "busy_slots": [],
+            "message": f"Assumed free on {window_text} — connect Google Calendar for real availability",
+        }
+
+    service, calendar_id, source = calendar
+    try:
+        result = await asyncio.to_thread(
+            lambda: service.events().list(
+                calendarId=calendar_id,
+                timeMin=window_start.isoformat(),
+                timeMax=window_end.isoformat(),
+                singleEvents=True,
+                orderBy="startTime",
+            ).execute()
+        )
+    except Exception as exc:
+        logger.error("Calendar check failed: %s", exc)
+        return {"status": "error", "message": f"Could not read the calendar: {exc}"}
+
+    busy = []
+    for event in result.get("items", []):
+        if event.get("transparency") == "transparent" or event.get("status") == "cancelled":
+            continue
+        start, end = _event_bounds(event)
+        busy.append({"title": event.get("summary", "Busy"), "start": start.isoformat(), "end": end.isoformat()})
+
+    return {
+        "status": "success",
+        "available": not busy,
+        "date": day.isoformat(),
+        "time_range": window_label or "day",
+        "busy_slots": busy,
+        "calendar": source,
+        "message": f"Free on {window_text}" if not busy else f"{len(busy)} event(s) during {window_text}",
+    }
 
 
-def _create_event(event_body: dict) -> dict:
-    service = _get_service()
-    return (
-        service.events()
-        .insert(calendarId=settings.GOOGLE_CALENDAR_ID, body=event_body)
-        .execute()
-    )
+async def add_to_calendar(params: dict) -> dict:
+    business = params.get("business_name") or params.get("name") or ""
+    service = params.get("service") or ""
+    title = params.get("title") or (service.title() if service else "Appointment")
+    if business and business.lower() not in title.lower():
+        title = f"{title} at {business}"
+
+    try:
+        day = parse_date(params.get("date"))
+    except ValueError as exc:
+        return {"status": "error", "message": str(exc)}
+    at = parse_time(params.get("booked_time") or params.get("time") or params.get("time_preference"))
+    start = datetime.combine(day, at, tzinfo=tz())
+    end = start + timedelta(minutes=int(params.get("duration_minutes") or 60))
+
+    calendar = None if params.get("simulate") else await _calendar(params.get("user_id"))
+    if calendar is None:
+        return {
+            "status": "created", "simulated": True, "title": title, "start": start.isoformat(),
+            "message": f"Would add '{title}' on {start:%a %b %d at %H:%M} — connect Google Calendar to save it",
+        }
+
+    service_client, calendar_id, source = calendar
+    body = {
+        "summary": title,
+        "location": params.get("address") or None,
+        "description": "Booked by Jarvis",
+        "start": {"dateTime": start.isoformat(), "timeZone": settings.TIMEZONE},
+        "end":   {"dateTime": end.isoformat(),   "timeZone": settings.TIMEZONE},
+        # Free reminders from Google: a pop-up an hour before and an email the day before.
+        "reminders": {"useDefault": False, "overrides": [
+            {"method": "popup", "minutes": 60},
+            {"method": "email", "minutes": 24 * 60},
+        ]},
+    }
+    try:
+        created = await asyncio.to_thread(
+            lambda: service_client.events().insert(calendarId=calendar_id, body=body).execute()
+        )
+    except Exception as exc:
+        logger.error("Calendar insert failed: %s", exc)
+        return {"status": "error", "message": f"Could not add the event: {exc}"}
+
+    return {
+        "status": "created",
+        "event_id": created.get("id"),
+        "title": title,
+        "start": start.isoformat(),
+        "link": created.get("htmlLink"),
+        "calendar": source,
+        "message": f"Added '{title}' on {start:%a %b %d at %H:%M}",
+    }
+
+
+async def move_event(user_id: str | None, event_id: str, date: str, time: str, minutes: int = 60) -> dict:
+    """Move an existing event to a new date and time (after a reschedule)."""
+    calendar = await _calendar(user_id)
+    if calendar is None:
+        return {"status": "skipped", "message": "No calendar connected"}
+    service, calendar_id, _ = calendar
+    try:
+        start = datetime.combine(parse_date(date), parse_time(time), tzinfo=tz())
+    except ValueError as exc:
+        return {"status": "error", "message": str(exc)}
+    body = {
+        "start": {"dateTime": start.isoformat(), "timeZone": settings.TIMEZONE},
+        "end": {"dateTime": (start + timedelta(minutes=minutes)).isoformat(), "timeZone": settings.TIMEZONE},
+    }
+    try:
+        updated = await asyncio.to_thread(
+            lambda: service.events().patch(calendarId=calendar_id, eventId=event_id, body=body).execute()
+        )
+    except Exception as exc:
+        logger.error("Calendar move failed: %s", exc)
+        return {"status": "error", "message": f"Could not move the event: {exc}"}
+    return {"status": "moved", "start": start.isoformat(), "link": updated.get("htmlLink"),
+            "message": f"Moved to {start:%a %b %d at %H:%M}"}
+
+
+async def delete_event(user_id: str | None, event_id: str) -> dict:
+    """Remove an event (after a cancellation)."""
+    calendar = await _calendar(user_id)
+    if calendar is None:
+        return {"status": "skipped", "message": "No calendar connected"}
+    service, calendar_id, _ = calendar
+    try:
+        await asyncio.to_thread(lambda: service.events().delete(calendarId=calendar_id, eventId=event_id).execute())
+    except Exception as exc:
+        logger.error("Calendar delete failed: %s", exc)
+        return {"status": "error", "message": f"Could not remove the event: {exc}"}
+    return {"status": "deleted", "message": "Removed from your calendar"}
