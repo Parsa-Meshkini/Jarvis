@@ -111,3 +111,16 @@ async def test_notes_are_your_own_and_short(client):
     assert (await client.put(f"/bookings/{booking_id}/notes", json={"notes": "hi"}, headers=grace)).status_code == 404
     assert (await client.put(f"/bookings/{booking_id}/notes", json={"notes": "x" * 501},
                              headers=ada_headers)).status_code == 422
+
+
+async def test_feed_requests_are_rate_limited(client, monkeypatch):
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "CALENDAR_FEED_RATE_LIMIT", 3)
+    _, headers = await make_user(client)
+    path = (await _feed(client, headers)).replace("https://jarvis.example.test", "")
+    for _ in range(3):
+        assert (await client.get(path)).status_code == 200
+    blocked = await client.get(path)
+    assert blocked.status_code == 429 and int(blocked.headers["Retry-After"]) > 0
+    # Guessing tokens counts too.
+    assert (await client.get("/calendar/guess.ics")).status_code == 429

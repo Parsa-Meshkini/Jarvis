@@ -116,6 +116,8 @@ class Settings(BaseSettings):
     REGISTER_RATE_WINDOW: int = 60 * 60
     COMMAND_RATE_LIMIT:  int = 30
     COMMAND_RATE_WINDOW: int = 60 * 60
+    # Calendar feed fetches per minute per network (the feed URL needs no sign-in).
+    CALENDAR_FEED_RATE_LIMIT: int = 60
 
     @cached_property
     def jwt_secret(self) -> str:

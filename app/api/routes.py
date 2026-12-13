@@ -285,7 +285,10 @@ async def reset_calendar_feed(db: AsyncSession = Depends(get_db), user: dict = D
 
 
 @router.get("/calendar/{token}.ics", tags=["bookings"], include_in_schema=False)
-async def calendar_feed_ics(token: str):
+async def calendar_feed_ics(token: str, request: Request):
+    # No sign-in here, so cap lookups per network; calendar apps poll far less than this.
+    await ratelimit.enforce("calendar-feed", ratelimit.client_ip(request), settings.CALENDAR_FEED_RATE_LIMIT, 60,
+                            "Too many calendar requests, try again in a minute")
     account = await calendar_feed.user_for_token(token)
     if account is None:
         raise HTTPException(status_code=404, detail="Calendar not found")
