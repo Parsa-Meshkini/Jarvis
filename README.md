@@ -26,6 +26,7 @@ Jarvis:  ✓ Search places     High Altitude Barbershop · ★ 5.0
 - **Book** appointments, haircuts, dentists, anything with a phone number.
 - **Reserve** tables, "table for 4 Friday at 7pm, somewhere Italian".
 - **Get quotes**, calls up to 3 different places with the same question and shows a comparison table with the cheapest marked; book any of them in one tap.
+- **Check stock**, "who has a PS5 in stock near me?": calls nearby stores one after another, asks if they have it, the price and whether they could hold one, and lists the stores that have it first. It never buys or reserves anything.
 - **Ask a question**, "call the pharmacy and ask if they're open Sunday".
 - **Reschedule or cancel** anything it booked, by calling the business back.
 - **Repeat bookings**, "every 4 weeks"; Jarvis prepares the next one and asks you first.
