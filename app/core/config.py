@@ -54,6 +54,10 @@ class Settings(BaseSettings):
     REQUIRE_CALL_APPROVAL: bool = True
     # How many businesses to try for one booking (the first + alternatives).
     MAX_CALL_ATTEMPTS: int = 3
+    # Morning briefing call (opt-in per user): the default time in TIMEZONE, and how
+    # late a briefing may still go out if the worker was down at that time.
+    BRIEFING_DEFAULT_TIME: str = "08:00"
+    BRIEFING_GRACE_MINUTES: int = 60
 
     # ElevenLabs
     ELEVENLABS_API_KEY:  str = ""
