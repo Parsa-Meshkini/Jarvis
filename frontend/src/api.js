@@ -85,7 +85,7 @@ export const saveBriefing = (enabled, time) => data(api.put('/briefing', { enabl
 export const previewBriefing = () => data(api.get('/briefing/preview'))
 
 // "awaiting_approval" ends a poll too: nothing happens until the user decides.
-export const TERMINAL = ['completed', 'partial', 'failed', 'awaiting_approval']
+export const TERMINAL = ['completed', 'partial', 'failed', 'awaiting_approval', 'scheduled']
 
 /** A task can be "completed" while a step still waits on a live phone call. */
 export const waitingOnCall = (task) =>

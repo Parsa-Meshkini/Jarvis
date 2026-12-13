@@ -132,7 +132,7 @@ async def approve(task_id: uuid.UUID, background: BackgroundTasks,
 @router.post("/tasks/{task_id}/decline", tags=["tasks"])
 async def decline(task_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: dict = Depends(get_current_user)):
     task = await _owned_task(task_id, user["sub"], db)
-    if task.status != TaskStatus.AWAITING_APPROVAL.value:
+    if task.status not in (TaskStatus.AWAITING_APPROVAL.value, TaskStatus.SCHEDULED.value):
         raise HTTPException(status_code=409, detail="This task isn't waiting for approval")
     await decline_task(str(task_id))
     return {"task_id": str(task_id), "status": "declined"}

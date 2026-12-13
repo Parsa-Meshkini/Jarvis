@@ -20,6 +20,7 @@ class TaskStatus(str, Enum):
     PLANNING  = "planning"
     EXECUTING = "executing"
     AWAITING_APPROVAL = "awaiting_approval"
+    SCHEDULED = "scheduled"  # an approved call waiting for calling hours
     COMPLETED = "completed"
     PARTIAL   = "partial"
     FAILED    = "failed"

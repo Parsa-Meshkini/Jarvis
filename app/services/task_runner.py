@@ -2,7 +2,7 @@
 import json
 import logging
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
@@ -14,6 +14,7 @@ from app.core.config import settings
 from app.models import Task, TaskStatus, TaskStep
 from app.models.models import utcnow
 from app.services.llm_service import LLMError
+from app.tools.timeparse import now
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +82,9 @@ async def _execute(db, task: Task, start_at: int = 0, approved: bool = False) ->
                                    start_at=start_at, facts=(task.plan or {}).get("facts"), approved=approved)
     if execution["paused_at"] is not None:
         # Remember where to pick up, and what the earlier steps found.
-        task.plan = {**task.plan, "facts": execution["facts"], "resume_at": execution["paused_at"]}
+        paused = next(r for r in execution["results"] if r["position"] == execution["paused_at"])
+        task.plan = {**task.plan, "facts": execution["facts"], "resume_at": execution["paused_at"],
+                     "scheduled_for": paused["output"].get("scheduled_for")}
     _refresh_outcome(task)
     await db.commit()
     return task.status
@@ -146,13 +149,44 @@ async def approve_task(task_id: str) -> str:
             return await _fail(task_id, f"Unexpected error: {exc}")
 
 
+async def run_scheduled_calls() -> list[str]:
+    """Place approved calls that were waiting for calling hours, once their time has come."""
+    current = now()
+    async with AsyncSessionLocal() as db:
+        waiting = (await db.execute(
+            select(Task.id, Task.plan).where(Task.status == TaskStatus.SCHEDULED.value)
+        )).all()
+    due = []
+    for task_id, plan in waiting:
+        try:
+            when = datetime.fromisoformat((plan or {}).get("scheduled_for") or "")
+        except ValueError:
+            when = current  # no time saved: don't leave it waiting forever
+        if when <= current:
+            due.append(str(task_id))
+    for task_id in due:
+        async with AsyncSessionLocal() as db:
+            task = await _load(db, task_id)
+            if task is None or task.status != TaskStatus.SCHEDULED.value:
+                continue  # cancelled meanwhile
+            try:
+                await _execute(db, task, start_at=task.plan.get("resume_at", 0), approved=True)
+            except Exception as exc:
+                logger.exception("Running scheduled task %s crashed", task_id)
+                await db.rollback()
+                await _fail(task_id, f"Unexpected error: {exc}")
+    if due:
+        logger.info("Placed %d scheduled call(s)", len(due))
+    return due
+
+
 async def decline_task(task_id: str) -> str:
     async with AsyncSessionLocal() as db:
         task = await _load(db, task_id)
-        if task is None or task.status != TaskStatus.AWAITING_APPROVAL.value:
+        if task is None or task.status not in (TaskStatus.AWAITING_APPROVAL.value, TaskStatus.SCHEDULED.value):
             return "not_waiting"
         for step in task.steps:
-            if step.status == "awaiting_approval":
+            if step.status in ("awaiting_approval", "scheduled"):
                 step.status = "skipped"
                 step.output = json.dumps({"status": "skipped", "message": "You chose not to make this call"})
             elif step.status == "pending":

@@ -1,6 +1,6 @@
-import { AlertTriangle, RotateCcw, Trash2 } from 'lucide-react'
+import { AlertTriangle, Clock, RotateCcw, Trash2 } from 'lucide-react'
 import { useState } from 'react'
-import { errorMessage, sendCommand, waitingOnCall } from '../api'
+import { declineTask, errorMessage, sendCommand, waitingOnCall } from '../api'
 import ApprovalCard from './ApprovalCard'
 import SignalMark from './SignalMark'
 import StatusBadge, { Spinner } from './StatusBadge'
@@ -14,6 +14,20 @@ export default function TaskCard({ task, onDelete, onOpenVoice, onDecided, onTas
   const onCall = !working && waitingOnCall(task)
   const [retrying, setRetrying] = useState(false)
   const [retryError, setRetryError] = useState('')
+  const scheduled = task.status === 'scheduled' && task.steps?.find((s) => s.status === 'scheduled')
+  const [cancelling, setCancelling] = useState(false)
+  const cancelScheduled = async () => {
+    setCancelling(true)
+    setRetryError('')
+    try {
+      await declineTask(task.task_id)
+      onDecided?.()
+    } catch (err) {
+      setRetryError(errorMessage(err))
+    } finally {
+      setCancelling(false)
+    }
+  }
   const canRetry = onTaskStarted && !working && !onCall && ['failed', 'partial'].includes(task.status)
 
   const retry = async () => {
@@ -58,6 +72,17 @@ export default function TaskCard({ task, onDelete, onOpenVoice, onDecided, onTas
       {approval && (
         <div className="mt-5">
           <ApprovalCard taskId={task.task_id} output={approval.output} onDecided={onDecided} />
+        </div>
+      )}
+
+      {scheduled && (
+        <div className="mt-5 flex flex-wrap items-center gap-3 rounded-xl bg-brand-cyan/10 px-4 py-3 text-sm text-ink-100">
+          <Clock size={16} className="shrink-0 text-brand-cyan" />
+          <span className="flex-1">{scheduled.output?.message || 'Jarvis will call during calling hours.'}</span>
+          <button type="button" onClick={cancelScheduled} disabled={cancelling} className="btn-ghost px-3 py-1.5 text-sm">
+            {cancelling ? <Spinner /> : "Don't call"}
+          </button>
+          {retryError && <p className="w-full text-xs text-bad">{retryError}</p>}
         </div>
       )}
 

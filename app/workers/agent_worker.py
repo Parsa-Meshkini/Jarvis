@@ -9,7 +9,7 @@ from app.database import init_db
 from app.services import audio_cache
 from app.services.bookings import schedule_repeats
 from app.services.briefing import run_due as run_due_briefings
-from app.services.task_runner import fail_stale_tasks, run_task
+from app.services.task_runner import fail_stale_tasks, run_scheduled_calls, run_task
 
 setup_logging()
 
@@ -42,6 +42,11 @@ async def stuck_tasks(ctx: dict) -> int:
     return await fail_stale_tasks()
 
 
+async def scheduled_calls(ctx: dict) -> int:
+    """Every minute: place approved calls that were waiting for calling hours."""
+    return len(await run_scheduled_calls())
+
+
 async def worker_heartbeat(ctx: dict) -> None:
     """Every minute: tell the API this worker is alive and taking tasks."""
     await heartbeat.beat()
@@ -57,6 +62,7 @@ class WorkerSettings:
     cron_jobs = [
         cron(repeat_bookings, hour={14}, minute={0}, run_at_startup=True),  # 14:00 UTC ≈ 9am Toronto
         cron(worker_heartbeat, run_at_startup=True),  # each minute
+        cron(scheduled_calls),  # each minute
         cron(morning_briefings),  # each minute; times are checked in settings.TIMEZONE
         cron(stuck_tasks, minute=set(range(0, 60, 5)), run_at_startup=True),
         cron(clean_audio, hour={8}, minute={30}, run_at_startup=True),  # 08:30 UTC, the quiet hours in Toronto
