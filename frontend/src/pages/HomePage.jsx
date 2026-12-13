@@ -1,5 +1,5 @@
 import { ArrowRight, Brain, CalendarCheck, Check, History, MapPin, Phone, Sparkles } from 'lucide-react'
-import { Suspense, lazy, useEffect, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import Logo from '../components/Logo'
 import useAuthStore from '../store/authStore'
@@ -8,12 +8,25 @@ import useAuthStore from '../store/authStore'
 const JarvisOrb = lazy(() => import('../components/JarvisOrb'))
 const ScrollStory = lazy(() => import('../components/ScrollStory'))
 
-const DEMO_REQUEST = 'Book me a haircut tomorrow afternoon'
-const DEMO_STEPS = [
-  { icon: MapPin, tool: 'search_places', text: 'Throne Barbershop · ★ 4.8' },
-  { icon: CalendarCheck, tool: 'check_calendar', text: 'Free 12:00–17:00' },
-  { icon: Phone, tool: 'call_business', text: 'Booked for 2pm' },
-  { icon: CalendarCheck, tool: 'add_to_calendar', text: 'Added to Google Calendar' },
+const SCENARIOS = [
+  { id: 'book', label: 'Book', request: 'Book me a haircut tomorrow afternoon', steps: [
+    [MapPin, 'search_places', 'Throne Barbershop · ★ 4.8'], [CalendarCheck, 'check_calendar', 'Free 12:00–17:00'],
+    [Phone, 'call_business', '“Perfect, you’re booked for 3pm”'], [CalendarCheck, 'add_to_calendar', 'Reminder 1h before']],
+    done: 'Haircut at Throne Barbershop, tomorrow 3pm' },
+  { id: 'reserve', label: 'Reserve', request: 'Table for 4 Friday at 7pm, somewhere Italian', steps: [
+    [MapPin, 'search_places', 'Cabotto’s · ★ 4.7'], [CalendarCheck, 'check_calendar', 'Free 19:00–20:00'],
+    [Phone, 'call_business', '“A table for four at 7, you’re all set”'], [CalendarCheck, 'add_to_calendar', 'Friday 7pm']],
+    done: 'Table for 4 at Cabotto’s, Friday 7pm' },
+  { id: 'quotes', label: 'Compare quotes', request: 'Get me quotes for an oil change nearby', steps: [
+    [MapPin, 'search_places', '3 different shops'], [Phone, 'call · Mr. Lube', '$79 · tomorrow 9am'],
+    [Phone, 'call · Great Canadian', '$65 · today 4pm'], [Phone, 'call · Jiffy', 'no answer — moved on']],
+    done: 'Cheapest: Great Canadian, $65 — tap to book' },
+  { id: 'ask', label: 'Ask', request: 'Call the pharmacy and ask if they’re open Sunday', steps: [
+    [MapPin, 'search_places', 'Shoppers Drug Mart · 0.4 km'], [Phone, 'ask_business', '“Yes, 10 to 6 on Sundays”']],
+    done: 'Open Sunday, 10am–6pm' },
+  { id: 'reschedule', label: 'Reschedule', request: 'Move my haircut to next Saturday morning', steps: [
+    [Phone, 'reschedule_booking', '“Saturday at 10 works”'], [CalendarCheck, 'calendar', 'Event moved to Sat 10am']],
+    done: 'Haircut moved to Saturday, 10am' },
 ]
 
 const FEATURES = [
@@ -25,34 +38,31 @@ const FEATURES = [
   { icon: History, title: 'Shows its work', text: 'Every task keeps a step-by-step record of what Jarvis did and found.' },
 ]
 
-function Demo() {
+function Terminal({ scenario, onDone }) {
   const [typed, setTyped] = useState(0)
   const [shown, setShown] = useState(0)
-
+  useEffect(() => { setTyped(0); setShown(0) }, [scenario.id])
   useEffect(() => {
-    if (typed < DEMO_REQUEST.length) {
-      const t = setTimeout(() => setTyped(typed + 1), 38)
+    if (typed < scenario.request.length) {
+      const t = setTimeout(() => setTyped(typed + 1), 32)
       return () => clearTimeout(t)
     }
-    if (shown <= DEMO_STEPS.length) {
-      const t = setTimeout(() => setShown(shown + 1), shown === 0 ? 450 : 650)
+    if (shown <= scenario.steps.length) {
+      const t = setTimeout(() => setShown(shown + 1), shown === 0 ? 400 : 600)
       return () => clearTimeout(t)
     }
-  }, [typed, shown])
+    const t = setTimeout(onDone, 2600) // linger on the result, then move to the next example
+    return () => clearTimeout(t)
+  }, [typed, shown, scenario, onDone])
 
   return (
-    <div className="card relative mx-auto w-full max-w-lg p-5 text-left font-mono text-[13px] shadow-2xl shadow-brand/10 sm:p-6">
-      <div className="mb-4 flex gap-1.5" aria-hidden>
-        <span className="h-2.5 w-2.5 rounded-full bg-ink-600" />
-        <span className="h-2.5 w-2.5 rounded-full bg-ink-600" />
-        <span className="h-2.5 w-2.5 rounded-full bg-ink-600" />
-      </div>
+    <div className="card w-full p-5 text-left font-mono text-[13px] shadow-2xl shadow-brand/10 sm:p-6" aria-live="polite">
       <p className="text-ink-100">
-        <span className="text-brand-soft">›</span> {DEMO_REQUEST.slice(0, typed)}
-        {typed < DEMO_REQUEST.length && <span className="ml-0.5 inline-block h-4 w-[2px] translate-y-0.5 animate-pulse bg-brand" />}
+        <span className="text-brand-soft">›</span> {scenario.request.slice(0, typed)}
+        {typed < scenario.request.length && <span className="ml-0.5 inline-block h-4 w-[2px] translate-y-0.5 animate-pulse bg-brand" />}
       </p>
-      <ul className="mt-4 space-y-2.5" aria-hidden>
-        {DEMO_STEPS.slice(0, shown).map(({ icon: Icon, tool, text }) => (
+      <ul className="mt-4 min-h-[9.5rem] space-y-2.5">
+        {scenario.steps.slice(0, shown).map(([Icon, tool, text]) => (
           <li key={tool} className="flex animate-fade-up items-center gap-3">
             <span className="grid h-6 w-6 shrink-0 place-items-center rounded-md bg-ink-800 text-ink-300"><Icon size={13} /></span>
             <span className="hidden text-ink-400 sm:inline">{tool}</span>
@@ -60,12 +70,31 @@ function Demo() {
           </li>
         ))}
       </ul>
-      {shown > DEMO_STEPS.length && (
-        <p className="mt-4 flex animate-fade-up items-center gap-2 rounded-lg bg-ok/10 px-3 py-2 text-ok">
-          <Check size={14} /> Haircut at Throne Barbershop, tomorrow 2pm
-        </p>
-      )}
+      <p className={`mt-4 flex items-center gap-2 rounded-lg bg-ok/10 px-3 py-2 text-ok transition-opacity ${shown > scenario.steps.length ? 'opacity-100' : 'opacity-0'}`}>
+        <Check size={14} /> {scenario.done}
+      </p>
     </div>
+  )
+}
+
+function Showcase() {
+  const [index, setIndex] = useState(0)
+  const next = useCallback(() => setIndex((i) => (i + 1) % SCENARIOS.length), [])
+  return (
+    <section className="relative mx-auto max-w-4xl px-4 py-24 sm:px-6" aria-labelledby="showcase">
+      <h2 id="showcase" className="text-center font-display text-3xl font-bold text-ink-100 sm:text-4xl">One sentence. Any errand.</h2>
+      <p className="mx-auto mt-3 max-w-xl text-center text-ink-300">Jarvis books, reserves, compares, asks and reschedules — here’s what each looks like.</p>
+      <div role="tablist" aria-label="Examples" className="mt-8 flex flex-wrap justify-center gap-2">
+        {SCENARIOS.map((s, i) => (
+          <button key={s.id} type="button" role="tab" aria-selected={i === index} onClick={() => setIndex(i)}
+            className={`rounded-full border px-4 py-2 text-sm transition-colors ${i === index
+              ? 'border-brand bg-brand/10 text-ink-100' : 'border-ink-700 text-ink-300 hover:border-ink-500'}`}>
+            {s.label}
+          </button>
+        ))}
+      </div>
+      <div className="mx-auto mt-6 max-w-2xl" role="tabpanel"><Terminal scenario={SCENARIOS[index]} onDone={next} /></div>
+    </section>
   )
 }
 
@@ -91,7 +120,7 @@ export default function HomePage() {
         </div>
       </nav>
 
-      <header className="relative mx-auto max-w-6xl px-4 pb-20 pt-6 sm:px-6 lg:pt-10">
+      <header className="relative mx-auto flex min-h-[calc(100dvh-5rem)] max-w-6xl flex-col justify-center px-4 pb-10 pt-6 sm:px-6">
         <div className="grid items-center gap-4 lg:grid-cols-[1.05fr_1fr] lg:gap-6">
           {/* The 3D entrance: above the headline on phones, beside it on desktop */}
           <div className="relative mx-auto aspect-square w-full max-w-[15rem] sm:max-w-[22rem] lg:order-2 lg:max-w-[30rem]">
@@ -116,14 +145,18 @@ export default function HomePage() {
               </Link>
               {!signedIn && <Link to="/login" className="btn-ghost px-6 py-3 text-[15px]">I have an account</Link>}
             </div>
+            <ul className="mt-8 flex animate-fade-up flex-wrap justify-center gap-2 lg:justify-start" aria-label="What Jarvis does">
+              {SCENARIOS.map((s) => <li key={s.id} className="chip">{s.label}</li>)}
+            </ul>
           </div>
         </div>
-        <div className="mt-14 animate-fade-up"><Demo /></div>
       </header>
 
       <Suspense fallback={<div className="h-[100dvh]" />}>
         <ScrollStory />
       </Suspense>
+
+      <Showcase />
 
       <section className="relative mx-auto max-w-6xl px-4 pb-24 sm:px-6" aria-labelledby="features">
         <h2 id="features" className="text-center font-display text-3xl font-bold text-ink-100">What Jarvis does</h2>
