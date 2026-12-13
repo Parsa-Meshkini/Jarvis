@@ -105,11 +105,12 @@ export default function JarvisOrb({ className = '' }) {
     }
     window.addEventListener('pointermove', onPointer)
 
-    const clock = new THREE.Clock()
+    const clock = new THREE.Timer() // THREE.Clock is deprecated
     let frame = 0
     let assembled = reduceMotion
     const render = () => {
-      const t = clock.getElapsedTime()
+      clock.update()
+      const t = clock.getElapsed()
       if (!reduceMotion) {
         // Entrance: the cloud gathers into the sphere.
         const p = easeOutCubic(Math.min(t / INTRO_SECONDS, 1))
