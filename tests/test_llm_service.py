@@ -1,6 +1,7 @@
 import httpx
 import pytest
 import respx
+from openai import AsyncOpenAI
 
 from app.core.config import settings
 from app.services import llm_service
@@ -19,9 +20,25 @@ def reply(content: str) -> httpx.Response:
 @pytest.fixture(autouse=True)
 def openai_key(monkeypatch):
     monkeypatch.setattr(settings, "OPENAI_API_KEY", "sk-test")
-    llm_service._client.cache_clear()
+    real = llm_service._client
+    real.cache_clear()
     yield
-    llm_service._client.cache_clear()
+    real.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def plain_http_client(monkeypatch, request):
+    """Newer SDKs wrap httpx in their own client, which respx doesn't intercept;
+    hand the SDK a plain httpx client with the same settings so the mocks apply."""
+    if request.node.name == "test_client_has_a_short_timeout_and_one_retry":
+        return
+    real = llm_service._client
+
+    def client():
+        built = real()
+        return AsyncOpenAI(api_key=built.api_key, timeout=built.timeout, max_retries=built.max_retries,
+                           http_client=httpx.AsyncClient())
+    monkeypatch.setattr(llm_service, "_client", client)
 
 
 def test_client_has_a_short_timeout_and_one_retry():

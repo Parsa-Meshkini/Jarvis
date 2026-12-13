@@ -6,7 +6,7 @@ pydantic==2.14.4
 pydantic-settings==2.16.4
 arq==0.28.0
 redis==5.2.1
-openai==1.58.1
+openai==3.66.0
 httpx==0.29.0
 google-auth==2.63.4
 google-api-python-client==2.204.0
