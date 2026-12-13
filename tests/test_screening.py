@@ -212,3 +212,12 @@ async def test_managing_rules(client):
     assert (await client.delete(f"/screening/rules/{first['rule_id']}", headers=bob)).status_code == 404
     assert (await client.delete(f"/screening/rules/{first['rule_id']}", headers=headers)).status_code == 204
     assert (await client.get("/screening", headers=headers)).json()["rules"] == []
+
+
+async def test_a_name_containing_bye_does_not_end_the_call(client, signed, screener):  # noqa: F811
+    queue, _ = screener
+    await make_user(client)
+    _, cid = await ring(signed)
+    queue.append(line("Thanks Mr. Byers, what's it about?"))
+    res = await signed(f"/voice/screen-respond?cid={cid}", {"SpeechResult": "Hi, it's Tom Byers"})
+    assert "<Hangup" not in res.text

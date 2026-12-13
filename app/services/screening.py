@@ -10,6 +10,7 @@ numbers on the block list are rejected before Twilio bills a minute.
 """
 import json
 import logging
+import re
 import uuid
 
 from sqlalchemy import delete, select
@@ -25,7 +26,8 @@ logger = logging.getLogger(__name__)
 
 CATEGORIES = ("appointment", "delivery", "business", "personal", "spam", "unknown")
 ACTIONS = ("allow", "block")
-GOODBYES = ("goodbye", "bye", "that's all", "that is all")
+# Whole words only, so a name like "Byers" doesn't end the call.
+GOODBYES = re.compile(r"\b(goodbye|bye|that's all|that is all)\b", re.I)
 FIELDS = ("caller_name", "reason", "message", "callback", "summary")
 
 
@@ -162,7 +164,7 @@ async def respond(call: dict, heard: str) -> tuple[str, dict, bool]:
     if category != "unknown" or not call.get("category"):
         patch["category"] = category
     reply = _clean(data.get("reply")) or f"Thanks, I'll pass that on to {name}. Goodbye!"
-    done = bool(data.get("done")) or category == "spam" or any(w in heard.lower() for w in GOODBYES)
+    done = bool(data.get("done")) or category == "spam" or bool(GOODBYES.search(heard))
 
     if not done and callers_turns >= settings.MAX_SCREEN_TURNS:
         reply, done = f"Thanks, I've got all that and I'll pass it on to {name}. Goodbye!", True
