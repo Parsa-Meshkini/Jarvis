@@ -1,6 +1,7 @@
 import { PhoneIncoming, PhoneOutgoing } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { fetchCall, fetchCalls } from '../api'
+import { holdPhase } from '../lib/callPhase'
 import StatusBadge from './StatusBadge'
 
 /** Runs `fn` now and then every `ms`, stopping when deps change or on unmount. */
@@ -33,13 +34,16 @@ function Transcript({ callId }) {
 
   if (!call) return <div className="h-40 animate-pulse rounded-2xl bg-ink-800/60" />
   const other = call.direction === 'inbound' ? 'Caller' : call.business || 'Business'
+  const phase = holdPhase(call)
   return (
     <div className="card overflow-hidden">
       <div className="flex items-center justify-between gap-3 border-b border-ink-700/60 px-4 py-3">
         <div className="min-w-0">
           <p className="truncate text-sm font-medium text-ink-100">{call.business || 'Phone call'}</p>
           <p className="text-xs text-ink-400">
-            {call.service ? `${call.service} · ` : ''}{call.booked_time ? `booked for ${call.booked_time}` : call.direction}
+            {phase
+              ? <span className="font-mono tabular-nums text-brand-cyan">{phase}</span>
+              : <>{call.service ? `${call.service} · ` : ''}{call.booked_time ? `booked for ${call.booked_time}` : call.direction}</>}
           </p>
         </div>
         <StatusBadge status={call.status} />
@@ -114,7 +118,9 @@ export default function VoicePanel() {
                   </span>
                   <StatusBadge status={call.status} />
                 </div>
-                {call.last_message && <p className="mt-1 truncate text-xs text-ink-400">{call.last_message}</p>}
+                {(holdPhase(call) || call.last_message) && (
+                  <p className="mt-1 truncate text-xs text-ink-400">{holdPhase(call) || call.last_message}</p>
+                )}
               </button>
             </li>
           )

@@ -21,9 +21,21 @@ const STYLES = {
   cancelled:     ['text-ink-300', 'bg-ink-400', 'cancelled'],
   canceled:      ['text-ink-300', 'bg-ink-400', 'cancelled'],
   failed_call:   ['text-bad', 'bg-bad', 'call failed'],
+  'in-menu':      ['text-brand-cyan', 'bg-brand-cyan', 'in the menu'],
+  'on-hold':      ['text-brand-cyan', 'bg-brand-cyan', 'on hold'],
+  'human-check':  ['text-brand-cyan', 'bg-brand-cyan', 'checking'],
+  transferring:   ['text-brand-cyan', 'bg-brand-cyan', 'calling you'],
+  connected:      ['text-ok', 'bg-ok', 'connected'],
+  missed:         ['text-warn', 'bg-warn', 'missed you'],
+  'hold-timeout': ['text-warn', 'bg-warn', 'gave up on hold'],
+  closed:         ['text-warn', 'bg-warn', 'closed'],
+  stuck:          ['text-warn', 'bg-warn', 'stuck in menu'],
 }
 
-const LIVE = new Set(['planning', 'executing', 'calling', 'ringing', 'in-progress', 'queued', 'awaiting_approval'])
+const LIVE = new Set([
+  'planning', 'executing', 'calling', 'ringing', 'in-progress', 'queued', 'awaiting_approval',
+  'in-menu', 'on-hold', 'human-check', 'transferring', 'connected',
+])
 
 export default function StatusBadge({ status }) {
   const [text, dot, label] = STYLES[status] || ['text-ink-300', 'bg-ink-400', status || 'unknown']
