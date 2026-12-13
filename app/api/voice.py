@@ -2,6 +2,7 @@
 
 Outbound call:   /voice/outbound → /voice/booking-respond (loop) → hang up
 Inbound call:    /voice/incoming → /voice/inbound-respond (loop)
+Briefing call:   /voice/briefing → /voice/briefing-respond (loop), app/services/briefing.py
 Call progress:   /voice/status-callback
 
 What Jarvis says on outbound calls lives in app/services/call_flow.py.
@@ -21,7 +22,7 @@ from app.agents.memory import build_user_context, find_user_by_phone
 from app.agents.prompts import INBOUND_PROMPT
 from app.core.config import settings
 from app.core.public_url import get_public_url
-from app.services import call_flow, voice_calls, voices
+from app.services import briefing, call_flow, voice_calls, voices
 from app.services.auth_service import get_current_user
 from app.services.llm_service import LLMError, complete_chat
 
@@ -236,6 +237,67 @@ async def inbound_respond(cid: str, form: dict = Depends(twilio_form)):
         reply = "Sorry, I'm having a little trouble right now. Could you try again in a moment?"
 
     await voice_calls.update_call(cid, silences=0)
+    await voice_calls.append_turn(cid, "assistant", reply)
+    return await _speak_and_listen(reply, action, call.get("voice"))
+
+
+# ── Morning briefing ──────────────────────────────────────────────────────────
+
+MAX_BRIEFING_REQUESTS = 3
+
+
+@router.post("/briefing")
+async def briefing_answered(cid: str, form: dict = Depends(twilio_form)):
+    """The user picked up their morning briefing call."""
+    call = await voice_calls.get_call(cid)
+    if call is None:
+        return _missing_call()
+    line = f"{call.get('briefing') or 'Good morning, it is Jarvis.'} {briefing.ASK}"
+    await voice_calls.update_call(cid, status="in-progress", call_sid=form.get("CallSid") or call.get("call_sid"))
+    await voice_calls.append_turn(cid, "assistant", line)
+    return await _speak_and_listen(line, f"/voice/briefing-respond?cid={cid}", call.get("voice"))
+
+
+@router.post("/briefing-respond")
+async def briefing_respond(cid: str, request: Request, background: BackgroundTasks,
+                           form: dict = Depends(twilio_form)):
+    """Anything the user asks for becomes a normal task (which still needs their OK before any call)."""
+    from app.api.routes import _queue
+
+    call = await voice_calls.get_call(cid)
+    if call is None:
+        return _missing_call()
+    action = f"/voice/briefing-respond?cid={cid}"
+    heard = (form.get("SpeechResult") or "").strip()
+    requests = call.get("requests") or []
+
+    async def wrap_up(text: str) -> Response:
+        summary = ("Read your briefing. You asked for: " + "; ".join(f"“{r}”" for r in requests)
+                   if requests else "Read your briefing.")
+        await voice_calls.update_call(cid, status="ended", summary=summary)
+        await voice_calls.append_turn(cid, "assistant", text)
+        return await _speak_and_hang_up(text, call.get("voice"))
+
+    if not heard:
+        silences = call.get("silences", 0) + 1
+        await voice_calls.update_call(cid, silences=silences)
+        if silences >= 2:
+            return await wrap_up("Okay, have a great day!")
+        return await _speak_and_listen("Anything you'd like me to change? Or say no thanks.", action, call.get("voice"))
+
+    call = await voice_calls.append_turn(cid, "user", heard)
+    if briefing.is_done(heard):
+        return await wrap_up("Sounds good, have a great day!")
+
+    task_id = await briefing.create_task(call["user_id"], heard)
+    await _queue(request, background, task_id)
+    requests = [*requests, heard]
+    await voice_calls.update_call(cid, silences=0, requests=requests, task_ids=[*(call.get("task_ids") or []), task_id])
+    on_it = ("Got it, I'm on it. Any call it needs will wait for your OK in the dashboard."
+             if settings.REQUIRE_CALL_APPROVAL else "Got it, I'm on it, you can follow along in the dashboard.")
+    if len(requests) >= MAX_BRIEFING_REQUESTS:
+        return await wrap_up(f"{on_it} Have a great day!")
+    reply = f"{on_it} Anything else?"
     await voice_calls.append_turn(cid, "assistant", reply)
     return await _speak_and_listen(reply, action, call.get("voice"))
 
