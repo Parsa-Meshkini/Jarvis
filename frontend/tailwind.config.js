@@ -8,31 +8,23 @@ export default {
         body: ['"DM Sans"', 'system-ui', 'sans-serif'],
         mono: ['"JetBrains Mono"', 'ui-monospace', 'monospace'],
       },
+      // Every color is a CSS variable (see index.css) so the palette follows the
+      // system light/dark setting. "ink" runs from page background (950) to primary text (100).
       colors: {
-        ink: {
-          950: '#07070C',
-          900: '#0B0B12',
-          850: '#101019',
-          800: '#151521',
-          700: '#1F1F2E',
-          600: '#2B2B3D',
-          500: '#4A4A63',
-          400: '#71718C',
-          300: '#9C9CB4',
-          200: '#C8C8D8',
-          100: '#ECECF4',
-        },
+        ink: Object.fromEntries(
+          [950, 900, 850, 800, 700, 600, 500, 400, 300, 200, 100].map((s) => [s, `rgb(var(--ink-${s}) / <alpha-value>)`]),
+        ),
         brand: {
-          DEFAULT: '#6C63FF',
-          soft: '#8B84FF',
-          cyan: '#33D1FF',
+          DEFAULT: 'rgb(var(--brand) / <alpha-value>)',
+          soft: 'rgb(var(--brand-text) / <alpha-value>)',
+          cyan: 'rgb(var(--signal) / <alpha-value>)',
         },
-        ok: '#22C55E',
-        warn: '#F5A524',
-        bad: '#F05252',
+        ok: 'rgb(var(--ok) / <alpha-value>)',
+        warn: 'rgb(var(--warn) / <alpha-value>)',
+        bad: 'rgb(var(--bad) / <alpha-value>)',
       },
       backgroundImage: {
-        'brand-gradient': 'linear-gradient(135deg, #6C63FF 0%, #33D1FF 100%)',
+        'brand-gradient': 'linear-gradient(135deg, rgb(var(--brand)) 0%, rgb(var(--signal)) 100%)',
       },
       keyframes: {
         'fade-up': { from: { opacity: '0', transform: 'translateY(8px)' }, to: { opacity: '1', transform: 'none' } },

@@ -52,7 +52,7 @@ function Transcript({ callId }) {
             <div key={i} className={`flex ${jarvis ? '' : 'justify-end'}`}>
               <div className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-sm leading-relaxed text-ink-100
                 ${jarvis ? 'rounded-tl-sm bg-ink-800' : 'rounded-tr-sm bg-brand/15'}`}>
-                <span className="mb-0.5 block text-[11px] font-medium text-ink-400">{jarvis ? 'Jarvis' : other}</span>
+                <span className="mb-0.5 block text-xs font-medium text-ink-400">{jarvis ? 'Jarvis' : other}</span>
                 {turn.content}
               </div>
             </div>

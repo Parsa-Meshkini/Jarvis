@@ -1,4 +1,4 @@
-import { Brain, History, ListChecks, LogOut, Menu, Phone, X } from 'lucide-react'
+import { Brain, History, ListChecks, LogOut, Menu, Phone, Sparkles, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { checkHealth, deleteTask, errorMessage, fetchTasks, pollTask, sendCommand } from '../api'
@@ -37,7 +37,7 @@ function ApiStatus() {
 function EmptyState({ name }) {
   return (
     <div className="flex flex-col items-center px-6 py-16 text-center">
-      <img src="/jarvis-logo.svg" alt="" className="h-14 w-14 rounded-2xl" />
+      <span className="grid h-12 w-12 place-items-center rounded-2xl bg-brand/10 text-brand-soft"><Sparkles size={22} /></span>
       <h2 className="mt-5 font-display text-2xl font-bold text-ink-100">
         What can I take off your plate{name ? `, ${name}` : ''}?
       </h2>

@@ -37,7 +37,7 @@ function Row({ field, value, onSave, onDelete }) {
     <li className="px-4 py-3.5">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
         <div className="sm:w-48 sm:shrink-0">
-          <p className="text-sm font-medium capitalize text-ink-100">{field.label}</p>
+          <p className="text-sm font-medium text-ink-100">{field.label}</p>
           {field.hint && <p className="text-xs text-ink-500">{field.hint}</p>}
         </div>
         {editing ? (
@@ -113,7 +113,7 @@ export default function MemoryPanel() {
             onSave={(v) => save(field.key, v)} onDelete={() => remove(field.key)} />
         ))}
         {custom.map(([key, value]) => (
-          <Row key={key} field={{ key, label: key.replace(/_/g, ' ') }} value={value}
+          <Row key={key} field={{ key, label: key.charAt(0).toUpperCase() + key.slice(1).replace(/_/g, ' ') }} value={value}
             onSave={(v) => save(key, v)} onDelete={() => remove(key)} />
         ))}
       </ul>

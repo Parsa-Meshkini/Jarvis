@@ -28,7 +28,7 @@ export default function TaskHistory({ tasks, loading, selectedId, onSelect }) {
             <p className="truncate text-sm text-ink-100">{task.request}</p>
             <div className="mt-1 flex items-center justify-between">
               <StatusBadge status={task.status} />
-              <span className="text-[11px] text-ink-500">{when(task.created_at)}</span>
+              <span className="text-xs text-ink-500">{when(task.created_at)}</span>
             </div>
           </button>
         </li>

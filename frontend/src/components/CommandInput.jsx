@@ -49,9 +49,9 @@ export default function CommandInput({ onSubmit, busy }) {
           placeholder="Ask Jarvis to find, check or book something…"
           className="min-w-0 flex-1 bg-transparent py-2 text-[15px] text-ink-100 placeholder:text-ink-500 focus:outline-none disabled:opacity-60"
         />
-        <kbd className="hidden rounded-md border border-ink-700 px-1.5 py-0.5 font-mono text-[11px] text-ink-500 sm:block">/</kbd>
+        <kbd className="hidden rounded-md border border-ink-700 px-1.5 py-0.5 font-mono text-xs text-ink-500 sm:block">/</kbd>
         <button type="submit" disabled={busy || !value.trim()} aria-label="Run command"
-          className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-brand text-white transition-colors hover:bg-brand-soft disabled:bg-ink-700 disabled:text-ink-400">
+          className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-brand text-white transition-colors hover:bg-brand/90 disabled:bg-ink-700 disabled:text-ink-400">
           {busy ? <Spinner /> : <ArrowUp size={18} />}
         </button>
       </form>

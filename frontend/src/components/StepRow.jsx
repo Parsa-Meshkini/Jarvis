@@ -20,7 +20,7 @@ function Places({ output }) {
           <div className="min-w-0">
             <p className="font-medium text-ink-100">
               {place.name}
-              {i === 0 && <span className="ml-2 rounded-full bg-brand/15 px-2 py-0.5 text-[11px] text-brand-soft">top pick</span>}
+              {i === 0 && <span className="ml-2 rounded-full bg-brand/15 px-2 py-0.5 text-xs text-brand-soft">top pick</span>}
             </p>
             <p className="truncate text-ink-400">{place.address}</p>
             {place.phone_number && <p className="font-mono text-xs text-ink-400">{place.phone_number}</p>}
@@ -90,7 +90,7 @@ export default function StepRow({ step, index, onOpenVoice }) {
           <span className="flex items-center gap-2 text-sm font-medium text-ink-100">
             {meta.label}
             {output?.simulated && (
-              <span className="rounded bg-warn/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-warn">simulated</span>
+              <span className="rounded bg-warn/10 px-1.5 py-0.5 text-xs font-semibold uppercase tracking-wide text-warn">simulated</span>
             )}
           </span>
           {headline && !open && <span className="block truncate text-xs text-ink-400">{headline}</span>}
