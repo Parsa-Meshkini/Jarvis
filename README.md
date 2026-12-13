@@ -1,128 +1,171 @@
+<p align="center">
+  <img src="frontend/public/banner.png" alt="Jarvis — the assistant that picks up the phone for you" width="720">
+</p>
+
 # Jarvis
 
-Your personal AI that gets things done. Tell Jarvis what you need in one sentence — it finds the right place, checks your calendar, phones the business to book, and adds it to your calendar, showing every step as it goes.
+**An AI assistant that makes phone calls for you.** Tell Jarvis what you need in one sentence — it finds the right place, checks your calendar, calls the business, talks to a real person, and books it. You approve every call and can listen in live.
+
+> Work in progress — this README covers the current state of the project and will be replaced by a final one.
 
 ```
-You:    Book me a haircut tomorrow afternoon
+You:     Book me a haircut tomorrow afternoon
 
-Jarvis: ✓ search_places    Throne Barbershop · ★ 4.8
-        ✓ check_calendar   Free 12:00–17:00
-        ✓ call_business    Booked for 2pm
-        ✓ add_to_calendar  Haircut at Throne Barbershop, Sat 2pm
+Jarvis:  ✓ Search places     High Altitude Barbershop · ★ 5.0
+         ✓ Check calendar    You're free 12pm–5pm
+         ☎ Okay to call?     [Call now]  [Don't call]
+         ✓ Call to book      "Perfect, you're booked for 3pm. See you then!"
+         ✓ Add to calendar   Haircut at High Altitude Barbershop, Sun 3pm  (reminder 1h before)
 ```
 
-## Features
+## What it can do
 
-| | |
-|---|---|
-| **Planning** | An LLM turns the request into a plan of tool calls, using today's date and your saved preferences. |
-| **Places search** | Google Places API (New), falling back to the legacy Places API. Includes phone numbers. |
-| **Calendar** | Checks free/busy for the requested window and adds confirmed bookings. Uses your own Google Calendar if you signed in with Google, otherwise an optional shared service-account calendar. |
-| **Phone calls** | Twilio calls the business, speaks (ElevenLabs or Polly), listens and books. The calendar step waits until the call confirms a time. Live transcript in the dashboard. |
-| **Inbound calls** | Call your Twilio number and talk to Jarvis; it recognises you by your saved phone number. |
-| **Memory** | Name, location, preferred time, phone and anything else you add — used in every request. |
-| **Approval** | Every real call shows an approval card first — nothing is dialled without your tap. |
-| **Fallbacks** | If a place is full or doesn't answer, Jarvis calls the next search result (up to 3 calls). |
-| **Reservations** | "Table for 4 Friday at 7pm" — party size and notes are passed on the call. |
-| **Questions** | "Call the pharmacy and ask if they're open Sunday" — Jarvis reports the answer. |
-| **Upcoming** | Everything Jarvis booked, with Reschedule and Cancel (both done by calling the business). |
-| **Repeat bookings** | "Every 4 weeks" — a daily job prepares the next booking for your approval. |
-| **Reminders** | Free Google Calendar reminders (pop-up 1h before, email the day before) and browser notifications. |
-| **Voice input** | Speak commands using the browser's built-in speech recognition. |
-| **History** | Every task is stored with its plan, the output of each step and a summary of each call. |
+**Make calls on your behalf**
+- **Book** appointments — haircuts, dentists, anything with a phone number.
+- **Reserve** tables — "table for 4 Friday at 7pm, somewhere Italian".
+- **Get quotes** — calls up to 3 different places with the same question and shows a comparison table with the cheapest marked; book any of them in one tap.
+- **Ask a question** — "call the pharmacy and ask if they're open Sunday".
+- **Reschedule or cancel** anything it booked, by calling the business back.
+- **Repeat bookings** — "every 4 weeks"; Jarvis prepares the next one and asks you first.
 
-Anything without credentials runs in **simulated mode** with clearly labelled sample results, so the whole app works locally with only an OpenAI key.
+**Talk like a person** — the conversation is written by the model from the whole call, so Jarvis reacts, corrects itself when misunderstood, and checks what it heard ("Sorry, did you say 3pm?"). Hard rules stay in code: it only uses facts you gave it, sticks to your time window, never books without a confirmed time, and ends the call when someone says goodbye. If a place can't help, it tries the next one.
+
+**Stay in control**
+- An **approval card** before every real call — nothing is dialled without your tap.
+- A **live transcript** of every call, plus a short summary afterwards.
+- **Test mode**: while `TEST_BUSINESS_PHONE` is set, every call rings *your* phone instead of the business.
+
+**Fit your day** — checks your Google Calendar before booking, adds confirmed bookings with free reminders, remembers your name, area and preferred times, and lets you pick Jarvis's voice. Type or speak commands.
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[Your request] --> B[Planner<br/>OpenAI]
+    B --> C[Search<br/>Google Places]
+    C --> D[Check calendar<br/>Google Calendar]
+    D --> E{Approve call?}
+    E -- yes --> F[Phone call<br/>Twilio + ElevenLabs]
+    F --> G[Add to calendar<br/>+ Upcoming]
+    E -- no --> H[Skipped]
+```
+
+The API plans and queues each request; a background worker runs the steps. During a call, Twilio sends each thing the business says to a webhook, Jarvis decides the reply, and the dashboard follows along live.
 
 ## Quick start
+
+Requires Docker.
 
 ```bash
 git clone https://github.com/Parsa-Meshkini/Jarvis.git
 cd Jarvis
-cp .env.example .env          # add OPENAI_API_KEY and SECRET_KEY at minimum
+cp .env.example .env        # then fill in your keys (see below)
 docker compose up --build -d
 ```
 
-Open http://localhost:3000. The API is on http://localhost:8000 (interactive docs at `/docs`).
+Open **http://localhost:3000**. The API is at http://localhost:8000 (interactive docs at `/docs`).
 
-`docker compose up` starts Postgres, Redis, the API, the background worker, the frontend and ngrok.
+`docker compose up` starts Postgres, Redis, the API, the background worker, the frontend and an ngrok tunnel (so Twilio can reach your machine).
 
-### Phone calls
+### Keys
 
-1. Fill in the Twilio variables and `NGROK_AUTHTOKEN` in `.env`.
-2. Set `TEST_BUSINESS_PHONE` to **your own number** while testing — every call then goes to you instead of the business.
-3. Point your Twilio number's voice webhook at ngrok (for inbound calls):
-   ```bash
-   python scripts/update_twilio_webhook.py
-   ```
-4. Only set `ALLOW_REAL_BUSINESS_CALLS=true` (and clear `TEST_BUSINESS_PHONE`) when you really want Jarvis to phone businesses.
+Only an OpenAI key is required. Anything else that's missing runs in **simulated mode** with clearly labelled sample results.
 
-All Twilio webhooks verify the `X-Twilio-Signature` header.
+| Feature | Variables | Where to get it |
+|---|---|---|
+| **Planning** (required) | `OPENAI_API_KEY` | platform.openai.com |
+| Real place search | `GOOGLE_MAPS_API_KEY` — enable *Places API (New)* | Google Cloud Console |
+| Google sign-in + your calendar | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` — enable the Calendar API; add `http://localhost:8000/auth/google/callback` as a redirect URI | Google Cloud Console |
+| Phone calls | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`, `NGROK_AUTHTOKEN` | console.twilio.com, dashboard.ngrok.com |
+| Natural voice (optional) | `ELEVENLABS_API_KEY` | elevenlabs.io |
+| Sessions | `SECRET_KEY` — any long random string | `python -c "import secrets; print(secrets.token_urlsafe(48))"` |
 
-### Google sign-in and calendar
+Every variable is described in [`.env.example`](.env.example). Never commit `.env` or Google service-account key files.
 
-Create an OAuth client in Google Cloud Console, enable the Calendar API, and set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `GOOGLE_REDIRECT_URI` (it must match the console exactly). Users who sign in with Google get their own primary calendar used for availability and bookings.
+### Making real calls safely
 
-## Running without Docker
+1. Set `TEST_BUSINESS_PHONE` to **your own number** — every call goes to you, and you play the business.
+2. **Twilio trial accounts** can only call verified numbers, and play a short trial message first — **press any key** after it, or Jarvis never gets to speak.
+3. Only when you really want Jarvis to phone businesses: clear `TEST_BUSINESS_PHONE` and set `ALLOW_REAL_BUSINESS_CALLS=true`.
+4. For inbound calls (calling Jarvis yourself), point your Twilio number at the tunnel: `python scripts/update_twilio_webhook.py`.
+
+All Twilio webhooks verify Twilio's request signature.
+
+### Costs
+
+Everything runs on free tiers except the calls themselves.
+
+| Service | Cost |
+|---|---|
+| OpenAI (`gpt-4o-mini`) | A fraction of a cent per request or call |
+| Google Places / Calendar | Free tier covers personal use |
+| Twilio | Pay per minute (trial credit covers testing); calls from your Twilio number |
+| ElevenLabs | Free plan: 10,000 characters a month (~15–20 calls). Then Jarvis switches to Twilio's standard voice automatically |
+| Reminders, voice input, notifications | Free (Google Calendar reminders, the browser's own speech recognition and notifications) |
+
+## Development
+
+Run without Docker:
 
 ```bash
 python3.11 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
-docker compose up -d postgres redis                    # or your own instances
+docker compose up -d postgres redis
 
-python run.py                                          # API on :8000
-arq app.workers.agent_worker.WorkerSettings            # worker (optional — without it tasks run in the API process)
-cd frontend && npm install && npm run dev              # frontend on :3000
+python run.py                                   # API on :8000
+arq app.workers.agent_worker.WorkerSettings     # worker (optional — without it, tasks run in the API process)
+cd frontend && npm install && npm run dev       # dashboard on :3000
 ```
 
-## Tests
+Tests (no external service is ever called — OpenAI, Google and Twilio are mocked):
 
 ```bash
 docker compose up -d postgres redis
 docker compose exec postgres psql -U jarvis -c "CREATE DATABASE jarvis_test"   # once
-pytest                                # against Postgres + Redis
-JARVIS_TEST_LITE=1 pytest             # SQLite, no Redis (exercises the fallbacks)
+pytest                         # against Postgres + Redis
+JARVIS_TEST_LITE=1 pytest      # SQLite and no Redis, to exercise the fallbacks
 ```
 
-External services are never called by the tests; OpenAI, Google and Twilio are mocked at the HTTP/client boundary.
+If the dashboard shows a blank page after editing frontend code, restart the dev server: `docker compose restart frontend`.
+
+## Project layout
+
+```
+app/
+  agents/      planner (request → plan), executor (runs steps, pauses for approval), memory, prompts
+  api/         auth, tasks / memory / bookings / voices routes, Twilio webhooks
+  core/        settings, logging, Redis client, public-URL discovery
+  models/      users, tasks, steps, bookings, preferences
+  services/    task runner, call conversation (call_flow), call state, bookings, voices, LLM client
+  tools/       search, calendar, calling (book / ask / quote / reschedule / cancel), date & time parsing
+  workers/     background worker + daily repeat-booking job
+frontend/      React + Vite + Tailwind dashboard; public/brand has the logo and its alternatives
+tests/         pytest suite
+scripts/       Twilio helpers
+```
 
 ## API
 
 | Method | Path | |
 |---|---|---|
 | POST | `/auth/register`, `/auth/login` | Email + password |
-| GET | `/auth/me` | Current user |
-| GET | `/auth/google` | Google sign-in |
-| POST | `/command` | Queue a task (`{"user_input": "..."}`) → `202 {task_id}` |
-| GET | `/tasks`, `/tasks/{id}` | Task history with plan steps and outputs |
-| DELETE | `/tasks/{id}` | Delete a task |
-| GET/POST | `/memory` | Read / save a preference |
-| DELETE | `/memory/{key}` | Remove a preference |
-| GET | `/integrations` | Which integrations are live vs simulated |
+| GET | `/auth/google`, `/auth/me` | Google sign-in, current user |
+| POST | `/command` | Run a request (`{"user_input": "..."}`) → `202 {task_id}` |
+| GET / DELETE | `/tasks`, `/tasks/{id}` | History with every step's output |
 | POST | `/tasks/{id}/approve`, `/tasks/{id}/decline` | Answer an approval card |
+| POST | `/tasks/{id}/quotes/{i}/book` | Book with a quoted business |
+| GET / POST / DELETE | `/memory`, `/memory/{key}` | Saved preferences |
 | GET | `/bookings` | Upcoming bookings |
 | POST | `/bookings/{id}/cancel`, `/bookings/{id}/reschedule` | Change a booking (via a call) |
+| GET / PUT | `/voices`, `/voices/selected` | Jarvis's call voice |
 | GET | `/voice/calls`, `/voice/calls/{id}` | Calls, live transcripts and summaries |
-| GET | `/health` | Database and Redis status |
+| GET | `/integrations`, `/health` | What's configured; database and Redis status |
 
-## Project layout
+## Known limitations
 
-```
-app/
-  agents/      planner (LLM → plan), executor (runs steps), memory, prompts
-  api/         auth, tasks + memory routes, Twilio voice webhooks
-  core/        settings, logging, Redis client, public-URL discovery
-  models/      SQLAlchemy models
-  services/    auth, LLM client, task runner, call state
-  tools/       search_places, check/add calendar, call_business, date/time parsing
-  workers/     ARQ worker
-frontend/      React + Vite + Tailwind
-tests/         pytest suite
-scripts/       Twilio helpers
-```
-
-## Configuration
-
-See [`.env.example`](.env.example) for every variable with comments. Never commit `.env` or service-account key files.
+- Calls are made one at a time; long hold queues and phone menus ("press 1 for…") aren't handled yet.
+- Speech recognition on calls can mishear — Jarvis checks unclear answers, but always review the transcript.
+- The name "JARVIS" belongs to Marvel. Fine for a personal project; a public launch would need its own name.
 
 ## License
 
