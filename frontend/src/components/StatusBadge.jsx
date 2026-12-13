@@ -19,6 +19,7 @@ const STYLES = {
   awaiting_approval: ['text-brand-soft', 'bg-brand', 'needs your OK'],
   answered:      ['text-ok', 'bg-ok', 'answered'],
   cancelled:     ['text-ink-300', 'bg-ink-400', 'cancelled'],
+  stopped:       ['text-ink-300', 'bg-ink-400', 'you hung up'],
   canceled:      ['text-ink-300', 'bg-ink-400', 'cancelled'],
   failed_call:   ['text-bad', 'bg-bad', 'call failed'],
   'in-menu':      ['text-brand-cyan', 'bg-brand-cyan', 'in the menu'],

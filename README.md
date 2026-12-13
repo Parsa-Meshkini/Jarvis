@@ -43,6 +43,7 @@ Jarvis:  ✓ Search places     High Altitude Barbershop · ★ 5.0
 
 **Stay in control**
 - An **approval card** before every real call, nothing is dialled without your tap.
+- **Hang up** any call Jarvis is making from the live call bar. Jarvis ends it and doesn't move on to the next place; results it already got (quotes, stock) are kept.
 - A **live transcript** of every call, plus a short summary afterwards, kept in the Calls tab for `CALL_HISTORY_DAYS` (default 30).
 - **Daily call cap**, each account places at most `MAX_CALLS_PER_DAY` real calls to businesses a day (default 25, 0 for no cap), since one request can dial several places. Past the cap, Jarvis skips the call and tells you why.
 - **Rate limits**, sign-in attempts, sign-ups and new requests are capped (`LOGIN_RATE_LIMIT`, `REGISTER_RATE_LIMIT`, `COMMAND_RATE_LIMIT`, 0 turns one off), so nobody can guess passwords or run up your OpenAI bill.
