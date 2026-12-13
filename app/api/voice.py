@@ -155,12 +155,12 @@ async def booking_respond(cid: str, background: BackgroundTasks, form: dict = De
             await voice_calls.update_call(cid, status="no-answer")
             background.add_task(call_flow.finish, call, "no-answer")
             return await _speak_and_hang_up("I'm having trouble hearing you, so I'll call back later. Goodbye!", call.get("voice"))
-        return await _speak_and_listen("Sorry, I didn't catch that — could you say it again?", action, call.get("voice"))
+        return await _speak_and_listen("Sorry, I didn't catch that, could you say it again?", action, call.get("voice"))
 
     call = await voice_calls.append_turn(cid, "user", heard)
     reply, patch, final_status = await call_flow.respond(call, heard)
     if not final_status and len(call["transcript"]) >= settings.MAX_CALL_TURNS * 2:
-        reply, final_status = "Thanks for your time — I'll follow up later. Goodbye!", "ended"
+        reply, final_status = "Thanks for your time, I'll follow up later. Goodbye!", "ended"
 
     call = await voice_calls.update_call(cid, silences=0, **patch)
     await voice_calls.append_turn(cid, "assistant", reply)
@@ -217,7 +217,7 @@ async def inbound_respond(cid: str, form: dict = Depends(twilio_form)):
         if silences >= MAX_SILENCES:
             await voice_calls.update_call(cid, status="ended")
             return await _speak_and_hang_up("I can't hear you, so I'll let you go. Goodbye!", call.get("voice"))
-        return await _speak_and_listen("I'm still here — go ahead.", action, call.get("voice"))
+        return await _speak_and_listen("I'm still here, go ahead.", action, call.get("voice"))
 
     call = await voice_calls.append_turn(cid, "user", heard)
     if any(word in heard.lower() for word in GOODBYES):

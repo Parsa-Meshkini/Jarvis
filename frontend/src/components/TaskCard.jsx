@@ -48,7 +48,7 @@ export default function TaskCard({ task, onDelete, onOpenVoice, onDecided, onTas
         <button type="button" onClick={onOpenVoice}
           className="mt-5 flex w-full items-center gap-3 rounded-xl bg-brand-cyan/10 px-4 py-3 text-left text-sm text-ink-100">
           <SignalMark live className="h-5 w-5 text-brand-cyan" />
-          <span className="flex-1">Jarvis is on the phone — this updates when the call ends.</span>
+          <span className="flex-1">Jarvis is on the phone, this updates when the call ends.</span>
           <span className="text-xs text-brand-soft">Listen in →</span>
         </button>
       )}

@@ -1,4 +1,4 @@
-"""search_places — find local businesses with Google Maps.
+"""search_places, find local businesses with Google Maps.
 
 Uses Places API (New) text search, which returns phone numbers in one request.
 Falls back to the legacy Geocoding + Nearby Search + Place Details APIs for
@@ -110,7 +110,7 @@ async def search_places(params: dict) -> dict:
         return {
             "status": "success", "simulated": True, "query": query, "location": location,
             "results": results, "top_pick": results[0],
-            "message": "Sample results — set GOOGLE_MAPS_API_KEY for real search",
+            "message": "Sample results, set GOOGLE_MAPS_API_KEY for real search",
         }
 
     async with httpx.AsyncClient(timeout=10) as client:

@@ -106,18 +106,18 @@ async def test_booking_conversation_records_the_booking(client, signed, extracto
     assert "calling for my client, Ada" in opening.text
     assert "book a haircut Tuesday, December 15, in the afternoon" in opening.text
 
-    extractor.append(turn("Sure — it's for Ada, and the number is +1 416 555 0123."))
+    extractor.append(turn("Sure, it's for Ada, and the number is +1 416 555 0123."))
     assert "it's for Ada" in (await say(signed, cid, "Name and number?")).text
     facts = sent[0]["FACTS"]
     assert facts["goal"] == "Book a haircut on Tuesday, December 15, in the afternoon."
     assert facts["client_phone"] == "+1 416 555 0123" and facts["preferred_window"] == "12pm to 5pm"
     assert sent[0]["business_just_said"] == "Name and number?"
 
-    extractor.append(turn("2pm would be perfect — could you put Ada down for that?", booked_time="2pm"))
+    extractor.append(turn("2pm would be perfect, could you put Ada down for that?", booked_time="2pm"))
     await say(signed, cid, "We have 2pm or 3:30pm")
     assert (await voice_calls.get_call(cid))["booked_time"] == "2pm"
 
-    extractor.append(turn("Amazing, thank you so much — have a great day!", "booked"))
+    extractor.append(turn("Amazing, thank you so much, have a great day!", "booked"))
     assert "<Hangup" in (await say(signed, cid, "You're all set")).text
 
     stored = await voice_calls.get_call(cid)
@@ -166,7 +166,7 @@ async def test_outside_window_offer_is_pushed_back_once_even_if_the_model_accept
     extractor.append(turn("Thanks so much, bye!", "booked"))
     await say(signed, cid, "You're booked")
     assert outcomes[0]["message"] == ("Booked with Throne at 6pm (outside your preferred afternoon)"
-                                      " — this clashes with something on your calendar")
+                                      ", this clashes with something on your calendar")
 
 
 async def test_model_asking_for_the_window_itself_is_not_repeated(signed, extractor):
@@ -212,7 +212,7 @@ async def test_wrong_kind_of_business_moves_on(signed, extractor, outcomes, twil
         status="in-progress", attempt=1,
         alternatives=[{"name": "Legacy Cuts", "phone_number": "+14165550199", "address": "2 King St"},
                       {"name": "Third Place", "phone_number": "+14165550111", "address": "3 King St"}])
-    extractor.append(turn("Oh, my mistake — sorry for the trouble, have a good one!", "wrong_business"))
+    extractor.append(turn("Oh, my mistake, sorry for the trouble, have a good one!", "wrong_business"))
     assert "<Hangup" in (await say(signed, call["call_id"], "This is a bakery")).text
 
     assert outcomes == [] and len(twilio_calls.placed) == 1
@@ -281,8 +281,8 @@ async def test_inquiry_call_reports_the_answer(signed, extractor, outcomes):
     call = await voice_calls.create_call(purpose="inquire", business_name="Shoppers", question="are you open Sunday?",
                                          client_name="Ada", status="calling", task_id="t", step_position=1)
     cid = call["call_id"]
-    assert "quick question — are you open Sunday?" in (await signed(f"/voice/outbound?cid={cid}", {"CallSid": "CA1"})).text
-    extractor.append(turn("Oh, I'm calling for my client Ada — just wondering if you're open Sunday?"))
+    assert "quick question, are you open Sunday?" in (await signed(f"/voice/outbound?cid={cid}", {"CallSid": "CA1"})).text
+    extractor.append(turn("Oh, I'm calling for my client Ada, just wondering if you're open Sunday?"))
     assert "for my client Ada" in (await say(signed, cid, "Who is this?")).text
     extractor.append(turn("Perfect, thank you so much!", "answered", answer="Yes, 10am to 6pm on Sundays"))
     assert "<Hangup" in (await say(signed, cid, "We're open 10 to 6 on Sunday")).text
@@ -322,7 +322,7 @@ async def test_reschedule_call_moves_the_booking(client, signed, extractor, outc
         await signed(f"/voice/outbound?cid={cid}", {"CallSid": "CA1"})).text
     extractor.append(turn("10am is great, thank you!", booked_time="10am"))
     await say(signed, cid, "We can do 10am")
-    extractor.append(turn("Perfect, thanks — bye!", "booked"))
+    extractor.append(turn("Perfect, thanks, bye!", "booked"))
     await say(signed, cid, "Done, see you then")
     assert outcomes[0]["message"] == "Moved your haircut to Tuesday, December 22 at 10am"
     moved = (await client.get("/bookings", headers=headers)).json()[0]
@@ -465,7 +465,7 @@ async def test_accepting_a_time_does_not_end_the_call_before_they_confirm(signed
     extractor.append(turn("Perfect, let's go with 6:30!", "booked", booked_time="6:30pm"))
     res = await say(signed, cid, "We have 6:30 or 7")
     assert "<Hangup" not in res.text and outcomes == []
-    extractor.append(turn("Wonderful, thank you — bye!", "booked"))
+    extractor.append(turn("Wonderful, thank you, bye!", "booked"))
     assert "<Hangup" in (await say(signed, cid, "Okay, you're booked for 6:30")).text
     assert outcomes[0]["booked_time"] == "6:30pm"
 
@@ -526,7 +526,7 @@ async def test_quotes_call_each_place_then_compare(client, signed, extractor, tw
     for i, answer in enumerate(answers):
         cid = twilio_calls.placed[i]["url"].split("cid=")[1]
         opening = await signed(f"/voice/outbound?cid={cid}", {"CallSid": f"CA{i}"})
-        assert "quick question — how much is a synthetic oil change" in opening.text
+        assert "quick question, how much is a synthetic oil change" in opening.text
         if answer is None:  # this place doesn't pick up; Jarvis moves on
             await signed(f"/voice/status-callback?cid={cid}", {"CallStatus": "no-answer"})
             continue
@@ -539,7 +539,7 @@ async def test_quotes_call_each_place_then_compare(client, signed, extractor, tw
     assert task["status"] == "completed" and out["status"] == "quoted"
     assert [(q["business"], q["status"], q.get("price")) for q in out["quotes"]] == [
         ("Speedy Lube", "quoted", "$89"), ("Tire Town", "no_quote", None), ("Quick Fix", "quoted", "$65")]
-    assert out["message"] == "Got 2 quotes — cheapest: Quick Fix ($65)"
+    assert out["message"] == "Got 2 quotes, cheapest: Quick Fix ($65)"
 
     # Book with the cheapest: a normal booking that still asks for approval.
     res = await client.post(f"/tasks/{task_id}/quotes/2/book", json={"date": "2026-12-15", "time": "10am"}, headers=headers)
@@ -605,7 +605,7 @@ async def test_quote_wraps_up_once_price_and_time_are_known(signed, extractor, m
     call = await voice_calls.create_call(purpose="quote", business_name="King & Strachan", status="in-progress",
                                          question="what's the price and earliest availability for an oil change?")
     cid = call["call_id"]
-    extractor.append(turn("Got it — and what's the price?", earliest="Monday at 3pm"))
+    extractor.append(turn("Got it, and what's the price?", earliest="Monday at 3pm"))
     assert "<Hangup" not in (await say(signed, cid, "The earliest is Monday, 3pm.")).text
     extractor.append(turn("Thanks! Can I go ahead and book that for Monday?", price="$100"))
     res = await say(signed, cid, "It's going to be 100 bucks.")
@@ -637,7 +637,7 @@ async def test_their_goodbye_ends_the_call(signed, extractor, outcomes):
 async def test_goodbye_without_a_booking_ends_without_one(signed, extractor, outcomes):
     call = await voice_calls.create_call(purpose="book", business_name="Throne", service="haircut", date="2026-12-15",
                                          time="afternoon", status="in-progress")
-    extractor.append(turn("Okay, thanks anyway — have a great day!"))
+    extractor.append(turn("Okay, thanks anyway, have a great day!"))
     assert "<Hangup" in (await say(signed, call["call_id"], "We can't help, sorry.")).text
     assert outcomes[0]["status"] == "not_booked"
 

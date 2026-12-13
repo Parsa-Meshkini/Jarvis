@@ -44,7 +44,7 @@ function ApiStatus() {
   if (online !== false) return null
   return (
     <p role="status" className="rounded-xl border border-bad/30 bg-bad/5 px-4 py-2 text-sm text-ink-200">
-      Can't reach the Jarvis server — check that it's running.
+      Can't reach the Jarvis server, check that it's running.
     </p>
   )
 }
