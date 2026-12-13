@@ -36,7 +36,6 @@ What changed, newest first. Each line links to the pull request with the details
 ### Dependencies
 - Security updates: React Router ([#51](https://github.com/Parsa-Meshkini/Jarvis/pull/51)), FastAPI/Starlette, python-multipart and PyJWT ([#52](https://github.com/Parsa-Meshkini/Jarvis/pull/52)), Vite 6 ([#62](https://github.com/Parsa-Meshkini/Jarvis/pull/62)); `npm audit` and the GitHub advisories for the pinned Python packages are clean
 - pytest 9 and pytest-asyncio 1.5 ([#68](https://github.com/Parsa-Meshkini/Jarvis/pull/68))
-- Dependabot opens update PRs weekly ([#53](https://github.com/Parsa-Meshkini/Jarvis/pull/53))
 
 ### Reliability
 - A crash in the dashboard shows Reload instead of a blank page ([#86](https://github.com/Parsa-Meshkini/Jarvis/pull/86))
