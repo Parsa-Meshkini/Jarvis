@@ -4,6 +4,8 @@
 
 # Jarvis
 
+[![CI](https://github.com/Parsa-Meshkini/Jarvis/actions/workflows/ci.yml/badge.svg)](https://github.com/Parsa-Meshkini/Jarvis/actions/workflows/ci.yml)
+
 **An AI assistant that makes phone calls for you.** Tell Jarvis what you need in one sentence — it finds the right place, checks your calendar, calls the business, talks to a real person, and books it. You approve every call and can listen in live.
 
 > Work in progress — this README covers the current state of the project and will be replaced by a final one.
