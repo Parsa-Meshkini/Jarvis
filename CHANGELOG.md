@@ -11,7 +11,8 @@ What changed, newest first. Each line links to the pull request with the details
 - **Search your requests** and page back through older ones ([#32](https://github.com/Parsa-Meshkini/Jarvis/pull/32))
 - **Try again** on failed or partly done tasks ([#28](https://github.com/Parsa-Meshkini/Jarvis/pull/28))
 - **Download your data or delete your account** from the Memory tab ([#22](https://github.com/Parsa-Meshkini/Jarvis/pull/22))
-- Call history stays for 30 days instead of 24 hours ([#24](https://github.com/Parsa-Meshkini/Jarvis/pull/24))
+- Call history stays for 30 days instead of 24 hours ([#24](https://github.com/Parsa-Meshkini/Jarvis/pull/24)), with filters for Jarvis's calls and messages ([#50](https://github.com/Parsa-Meshkini/Jarvis/pull/50))
+- **Change the day or time** on the approval card before Jarvis calls ([#49](https://github.com/Parsa-Meshkini/Jarvis/pull/49)); the new slot is checked against your calendar after booking ([#69](https://github.com/Parsa-Meshkini/Jarvis/pull/69))
 
 ### Smarter calling
 - Only calls businesses between 8am and 9pm, and tries places that are open first ([#35](https://github.com/Parsa-Meshkini/Jarvis/pull/35))
@@ -29,6 +30,11 @@ What changed, newest first. Each line links to the pull request with the details
 - Secret URL parts (calendar link, Google sign-in code) kept out of the logs ([#43](https://github.com/Parsa-Meshkini/Jarvis/pull/43))
 - Cached call audio, which can include names and numbers, is deleted after a week unused ([#31](https://github.com/Parsa-Meshkini/Jarvis/pull/31))
 
+### Dependencies
+- Security updates: React Router ([#51](https://github.com/Parsa-Meshkini/Jarvis/pull/51)), FastAPI/Starlette, python-multipart and PyJWT ([#52](https://github.com/Parsa-Meshkini/Jarvis/pull/52)), Vite 6 ([#62](https://github.com/Parsa-Meshkini/Jarvis/pull/62)); `npm audit` and the GitHub advisories for the pinned Python packages are clean
+- pytest 9 and pytest-asyncio 1.5 ([#68](https://github.com/Parsa-Meshkini/Jarvis/pull/68))
+- Dependabot opens update PRs weekly ([#53](https://github.com/Parsa-Meshkini/Jarvis/pull/53))
+
 ### Reliability
 - Tasks left stuck by a restart are marked failed so they can be retried ([#34](https://github.com/Parsa-Meshkini/Jarvis/pull/34))
 - Tasks still run when the background worker is down ([#37](https://github.com/Parsa-Meshkini/Jarvis/pull/37)), and the dashboard says so ([#39](https://github.com/Parsa-Meshkini/Jarvis/pull/39))
@@ -39,6 +45,7 @@ What changed, newest first. Each line links to the pull request with the details
 - Home page accessibility and SEO to 100 in Lighthouse ([#40](https://github.com/Parsa-Meshkini/Jarvis/pull/40))
 - "Good evening" after midnight ([#33](https://github.com/Parsa-Meshkini/Jarvis/pull/33))
 - Every setting documented in `.env.example` ([#36](https://github.com/Parsa-Meshkini/Jarvis/pull/36))
+- This changelog ([#48](https://github.com/Parsa-Meshkini/Jarvis/pull/48))
 
 ## Earlier
 
